@@ -2,8 +2,7 @@
 
 Units: time us, ordinary frequency MHz, angular frequency rad/us.
 Illustrative parameters; not a calibrated 87Rb level scheme.
-Includes a configurable transmon ladder and coherent neighboring atomic levels.
-Default neighbors are illustrative, not an atomic-structure calculation.
+Includes an anharmonic three-level transmon and one unwanted Rydberg level.
 Run: python backend.py  (opens the parameter panel)
 Direct default plots: python backend.py --run
 Summary only: python backend.py --paper-figure
@@ -13,8 +12,9 @@ import argparse
 import os
 import sys
 import json
-from panel_lifetime import watch_panel_parent
-watch_panel_parent()
+if __name__ == "__main__":
+    from panel_lifetime import watch_panel_parent
+    watch_panel_parent()
 from functools import lru_cache
 import numpy as np
 import matplotlib
@@ -61,7 +61,8 @@ if _config_args.config:
     except (OSError, ValueError) as exc:
         _config_parser.error(f"Cannot load config {_config_args.config!r}: {exc}")
 
-from hybrid_settings import validate, coupling_strengths, derived, calculated_transmon_frequency, calculated_swap_field, transmon_operating_point, effective_controls, pulse_intervals, resonant_flux, constant_field_intervals
+from hybrid_settings import validate, coupling_strengths, derived, calculated_transmon_frequency, calculated_swap_field, transmon_operating_point, effective_controls, pulse_intervals, resonant_flux, constant_field_intervals, immediate_constant_field_read
+from hybrid_settings import fixed_constant_flux_intervals, fixed_control_write_wait, immediate_constant_flux_read
 _SETTINGS = validate(_SETTINGS)
 _CONTROL_SETTINGS = effective_controls(_SETTINGS)
 _PULSE_SHAPES = parse_shapes(_SETTINGS["PULSE_SHAPES"])
@@ -122,6 +123,7 @@ RAMP = parameter("RAMP", 0.0005)
 GAP = parameter("GAP", 0.01)
 STORAGE = parameter("STORAGE", 5.0)
 MAX_STEP = parameter("MAX_STEP", 0.0005)
+OMEGA_EF = parameter("OMEGA_EF", 0.0)
 
 PHI_PARK = _CONTROL_SETTINGS["PHI_PARK"]
 # Applied interaction flux sets the resonance independently of FC.
@@ -138,6 +140,8 @@ def transmon_frequency(phi):
 # Rounded controls reach the interaction point only at the pulse midpoint;
 # pi/(2*g) is a reference time, not a resonant flat hold or guaranteed swap.
 PREP = (0.0, T_OPT)
+if OMEGA_EF:
+    MAX_STEP = min(MAX_STEP, T_OPT / 16)
 TC_DURATION = _SETTINGS["TC_PULSE_SCALE"] * (2 * RAMP + np.pi / (2 * G_TC))
 AC_DURATION = _SETTINGS["AC_PULSE_SCALE"] * (2 * RAMP + np.pi / (2 * G_AC))
 # Resolve seeded sample intervals and narrow Gaussian features even when the
@@ -153,9 +157,15 @@ for _channel, _spec in _PULSE_SHAPES.items():
     for _, _, _width in _spec['gaussians']:
         MAX_STEP = min(MAX_STEP, _duration*_width/4)
 TC, AC = pulse_intervals(_SETTINGS, PREP[1]+GAP, TC_DURATION, AC_DURATION)
-EXCHANGE_END = max(TC[1], AC[1])
-MAP0 = (EXCHANGE_END + GAP, EXCHANGE_END + GAP + T_OPT)
-MAP1 = (EXCHANGE_END + GAP, EXCHANGE_END + GAP + T_OPT_1)
+_FIXED_WRITE_WAIT_NS = fixed_control_write_wait(_SETTINGS)
+_MAPPING_START = max(TC[1], AC[1]) + GAP
+if _FIXED_WRITE_WAIT_NS is not None:
+    if _SETTINGS["CONSTANT_FLUX"]:
+        TC, AC, _MAPPING_START = fixed_constant_flux_intervals(_SETTINGS, PREP[1], AC_DURATION, "write")
+    else:
+        TC, AC, _MAPPING_START = constant_field_intervals(_SETTINGS, PREP[1]+GAP, TC_DURATION, "write")
+MAP0 = (_MAPPING_START, _MAPPING_START + T_OPT)
+MAP1 = (_MAPPING_START, _MAPPING_START + T_OPT_1)
 MAP = (MAP0[0], max(MAP0[1], MAP1[1]))
 T_END = MAP[1] + STORAGE
 _NOMINAL_AC = AC
@@ -189,13 +199,13 @@ def electrode_voltage(t):
 def electric_field(t):
     return electrode_voltage(t) / GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"]
 
-# Hilbert space: two-state transmon, zero/one-photon cavity, six-state atom.
+# Hilbert space: three-state transmon, zero/one-photon cavity, six-state atom.
 # Basis: h0, h1, r0, r1, loss, wrong-Rydberg.
 NC = 2
-NT = 2
+NT = 3
 EXTRA_LEVELS = []
 NA = 6
-g, e = qt.basis(NT, 0), qt.basis(NT, 1)
+g, e, f = [qt.basis(NT, j) for j in range(NT)]
 h0, h1, r0, r1, lost, wrong = [qt.basis(NA, j) for j in range(6)]
 ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong"),
                        (h0, h1, r0, r1, lost, wrong)))
@@ -204,11 +214,11 @@ IT, IC, IA = qt.qeye(NT), qt.qeye(NC), qt.qeye(NA)
 def A(target, source):
     return qt.tensor(IT, IC, target * source.dag())
 
-# Two-level lowering operator.
+# Oscillator matrix elements give sqrt(2) for f -> e.
 sm = qt.tensor(qt.destroy(NT), IC, IA)
-Nt = sm.dag() * sm
-H_anharm = 0 * Nt
-Ptransmon_leakage = qt.tensor(IT - g.proj() - e.proj(), IC, IA)
+Nt = qt.tensor(qt.num(NT), IC, IA)
+Ptransmon_leakage = qt.tensor(f.proj(), IC, IA)
+H_anharm = -TWOPI * EC * Ptransmon_leakage
 a = qt.tensor(IT, qt.destroy(NC), IA)
 Pe = qt.tensor(e.proj(), IC, IA)
 n = a.dag() * a
@@ -219,6 +229,27 @@ Pwrong = Pwrong_base
 Zt = 2 * Nt - qt.tensor(IT, IC, IA)
 Zr = Pr1 - Pr0
 Zh = Ph1 - Ph0
+
+
+def transmon_drive_envelope(t):
+    """Peak-normalized e-f Rabi frequency in MHz during write preparation."""
+    return OMEGA_EF * pulse_window(t, *PREP, {}, "transmon_ef")
+
+
+def transmon_drive_terms():
+    """Selective e-f drive at the nominal preparation flux, in the cavity frame."""
+    if not OMEGA_EF:
+        return []
+    raising = qt.tensor(f * e.dag(), IC, IA)
+    detuning = TWOPI * (F_T_PARK - EC - FC)
+
+    def drive(t):
+        return np.pi * transmon_drive_envelope(t) * np.exp(-1j * detuning * t)
+
+    def drive_conj(t):
+        return np.conj(drive(t))
+
+    return [[raising, drive], [raising.dag(), drive_conj]]
 
 
 def atomic_energy_MHz(name, field, offsets=True):
@@ -356,7 +387,7 @@ from types import SimpleNamespace
 _DISSIPATION_MODEL = SimpleNamespace(**globals())
 _WRITE_OPTICAL_H, _WRITE_OPTICAL_COPS = optical_protocol([(0, PREP), (0, MAP0), (1, MAP1)])
 H = qt.QobjEvo([
-    *coupling_terms(electric_field), H_anharm,
+    *coupling_terms(electric_field), H_anharm, *transmon_drive_terms(),
     [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
     [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
 ]) + _WRITE_OPTICAL_H
@@ -380,16 +411,20 @@ C_OPS = collapse_operators(_DISSIPATION_MODEL, flux, electric_field,
 def configure_write_atom_start(start, honor_tc=False, mapping_start=None):
     """Move the atom pulse and its following optical mapping together."""
     global AC, MAP0, MAP1, MAP, T_END, H, C_OPS, _WRITE_OPTICAL_H, _WRITE_OPTICAL_COPS
-    AC = (float(start), float(start) + AC_DURATION)
-    map_start = (mapping_start if mapping_start is not None else
-                 (max(AC[1], TC[1]) + GAP if honor_tc else AC[1] + GAP))
+    if _FIXED_WRITE_WAIT_NS is not None:
+        AC = _NOMINAL_AC
+        map_start = _MAPPING_START if mapping_start is None else mapping_start
+    else:
+        AC = (float(start), float(start) + AC_DURATION)
+        map_start = (mapping_start if mapping_start is not None else
+                     (max(AC[1], TC[1]) + GAP if honor_tc else AC[1] + GAP))
     MAP0 = (map_start, map_start + T_OPT)
     MAP1 = (map_start, map_start + T_OPT_1)
     MAP = (map_start, max(MAP0[1], MAP1[1]))
     T_END = MAP[1] + STORAGE
     _WRITE_OPTICAL_H, _WRITE_OPTICAL_COPS = optical_protocol([(0, PREP), (0, MAP0), (1, MAP1)])
     H = qt.QobjEvo([
-        *transfer_couplings('write', _WRITE_GATE_TIME), H_anharm,
+        *transfer_couplings('write', _WRITE_GATE_TIME), H_anharm, *transmon_drive_terms(),
         [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
         [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
     ]) + _WRITE_OPTICAL_H
@@ -414,7 +449,7 @@ def time_grid(include_storage=True):
         points.append(np.asarray([_WRITE_GATE_TIME]))
     for interval in (PREP, TC, AC, MAP0, MAP1):
         points.append(np.asarray(interval))
-    points.append(np.asarray([sum(TC) / 2, sum(AC) / 2]))
+    points.append(np.asarray([sum(PREP) / 2, sum(TC) / 2, sum(AC) / 2]))
     if include_storage:
         points.append(np.linspace(MAP[1], T_END, 301))
     points = np.unique(np.concatenate(points))
@@ -491,13 +526,17 @@ def optimize_constant_flux_write(samples=None):
             "samples": int(len(candidates)), "at_search_boundary": best in (0, len(candidates)-1)}
 
 
-def _six_state_mean(finals, mode):
+def _six_state_fidelities(finals, mode):
     rho0, rho1, plus, plus_i = finals
     states = (rho0, rho1, plus, rho0+rho1-plus, plus_i, rho0+rho1-plus_i)
     targets = (g, e, (g+e).unit(), (g-e).unit(), (g+1j*e).unit(), (g-1j*e).unit())
     def effect(target):
         return atomic_storage_effect(target) if mode == 'write' else qt.tensor(target, qt.basis(NC, 0), h0).proj()
-    return sum(float(np.real(qt.expect(effect(t), s))) for t, s in zip(targets, states))/6
+    return tuple(float(np.real(qt.expect(effect(t), s))) for t, s in zip(targets, states))
+
+
+def _six_state_mean(finals, mode):
+    return sum(_six_state_fidelities(finals, mode))/6
 
 
 def optimize_constant_field_write(samples=17, atom_start=None):
@@ -578,7 +617,7 @@ def automatic_constant_field_mapping():
                             np.linspace(earliest, earliest + search_duration, 801)])
     prep_h, prep_cops = optical_protocol([(0, PREP)])
     pilot_h = qt.QobjEvo([
-        *coupling_terms(electric_field), H_anharm,
+        *coupling_terms(electric_field), H_anharm, *transmon_drive_terms(),
         [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
         [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
     ]) + prep_h
@@ -718,14 +757,13 @@ def plot_wrong_population(ax, cases, xlabel):
     ax.legend(fontsize=8)
 
 
-def main(check=False, save=False):
+def prepare_write_timing(work):
+    """Set the standard write protocol timing and return its diagnostics."""
     global _WRITE_TIMING_ACTIVE, _WRITE_GATE_TIME
     if _WRITE_TIMING_ACTIVE or _WRITE_GATE_TIME is not None:
         _WRITE_GATE_TIME = None
         configure_write_atom_start(_NOMINAL_AC[0], honor_tc=True)
         _WRITE_TIMING_ACTIVE = False
-    work=progress.transfer_stages(_SETTINGS)
-    progress.update(work["start"], "Calculating write dynamics")
     write_gate = None
     if _SETTINGS['COUPLING_SWITCH_MODE'] != 'always_on' and (_SETTINGS['CONSTANT_FLUX'] or _SETTINGS['CONSTANT_FIELD']):
         progress.update(work['start'], 'Setting destination coupling time')
@@ -734,12 +772,12 @@ def main(check=False, save=False):
         configure_write_atom_start(_NOMINAL_AC[0], honor_tc=True)
         print(f"Idealized atom-cavity coupling switch ({write_gate['mode']}): {_WRITE_GATE_TIME*1000:.2f} ns", flush=True)
     timing_search = None
-    if _SETTINGS["CONSTANT_FIELD"]:
+    if _SETTINGS["CONSTANT_FIELD"] and _FIXED_WRITE_WAIT_NS is None:
         with progress.scope(work["start"], work["selected"]*.8, "Searching write timing"):
             timing_search = optimize_constant_field_write()
         configure_write_atom_start(timing_search['atom_start_us'], mapping_start=timing_search['mapping_start_us'])
         _WRITE_TIMING_ACTIVE = True
-    elif _SETTINGS["CONSTANT_FLUX"]:
+    elif _SETTINGS["CONSTANT_FLUX"] and _FIXED_WRITE_WAIT_NS is None:
         with progress.scope(work["start"], work["selected"]*.8, "Searching write timing"):
             timing_search = (optimize_constant_field_write(atom_start=max(_WRITE_GATE_TIME, PREP[1]+GAP))
                              if _WRITE_GATE_TIME is not None else optimize_constant_flux_write())
@@ -747,6 +785,14 @@ def main(check=False, save=False):
         _WRITE_TIMING_ACTIVE = True
     if timing_search:
         print(f"Best sampled write time: {timing_search['write_time_us']*1000:.2f} ns; six-state mean fidelity: {timing_search['mean_six_state_joint_fidelity']:.6f}", flush=True)
+
+    return write_gate, timing_search
+
+
+def main(check=False, save=False):
+    work = progress.transfer_stages(_SETTINGS)
+    progress.update(work["start"], "Calculating write dynamics")
+    write_gate, timing_search = prepare_write_timing(work)
 
     # Nonzero input phase checks coherent transfer.
     theta = np.deg2rad(parameter("INPUT_THETA", 90.0))
@@ -819,6 +865,8 @@ def main(check=False, save=False):
     performance_axis = fig.add_subplot(grid[summary_row, 0])
     basis_axis = fig.add_subplot(grid[summary_row, 1], projection="3d")
     x = np.linspace(0, MAP[1], 2501)
+    if OMEGA_EF:
+        x = np.union1d(x, np.linspace(*PREP, 65))
     flux_line, = control_axis.plot(x, [flux(t) for t in x],
                                    color="tab:blue", label="Flux (left axis)")
     voltage_line, = voltage_axis.plot(x, [electrode_voltage(t) for t in x],
@@ -873,9 +921,16 @@ def main(check=False, save=False):
         ["Selected input: atomic loss population", f"{held_pops[6]:.3e}"],
         ["Selected input: wrong-Rydberg population", f"{held_pops[7]:.3e}"],
     ]
-    if timing_search and _SETTINGS["CONSTANT_FLUX"]:
+    if (timing_search or _FIXED_WRITE_WAIT_NS is not None) and _SETTINGS["CONSTANT_FLUX"]:
         summary_rows[3] = ["Constant transmon flux (Φ/Φ₀)", f"{PHI_SWAP:.6g}"]
-    if timing_search and _SETTINGS["CONSTANT_FIELD"]:
+    if _FIXED_WRITE_WAIT_NS is not None:
+        control = "electric-field" if _SETTINGS["CONSTANT_FLUX"] else "flux"
+        wait_row = [f"Wait from {control} pulse end to optical mapping", f"{_FIXED_WRITE_WAIT_NS:.2f} ns"]
+        if _SETTINGS["CONSTANT_FLUX"]:
+            summary_rows.insert(5, wait_row)
+        else:
+            summary_rows[4] = wait_row
+    elif timing_search and _SETTINGS["CONSTANT_FIELD"]:
         summary_rows[4] = ["Constant electric field (V/cm)", f"{E_SWAP:.6g}"]
     summary_rows = tolerance_bands.table_rows(summary_rows, bands, "write")
     if write_gate:
@@ -993,6 +1048,7 @@ def main(check=False, save=False):
                         atomic_coherence_2abs_rho_h0_h1=coherence, **multilevel_metrics(states), **dict(zip(names, pops))),
                     "controls": trace(x, flux_Phi_over_Phi0=[flux(t) for t in x],
                         electrode_voltage_V=[electrode_voltage(t) for t in x],
+                        transmon_ef_rabi_MHz=transmon_drive_envelope(x),
                         atom_coupling_enabled=[float(_WRITE_GATE_TIME is None or t >= _WRITE_GATE_TIME) for t in x],
                         transmon_detuning_MHz=[delta_t(t)/TWOPI for t in x],
                         atom_detuning_MHz=[(delta_r1(t)-delta_r0(t))/TWOPI for t in x])},
@@ -1124,6 +1180,11 @@ def retrieval_model(source="hyperfine", cleanup_start=None, tc_start=None):
             tc_start = _READ_TC_START
         if tc_start is not None and not _SETTINGS["CONSTANT_FLUX"]:
             tc = (float(tc_start), float(tc_start)+TC_DURATION)
+    fixed = fixed_constant_flux_intervals(_SETTINGS, unmap[1] if unmap else 0., AC_DURATION, "read")
+    if fixed is not None:
+        tc, ac, fixed_cleanup_start = fixed
+        if cleanup_start is None:
+            cleanup_start = fixed_cleanup_start
     exchange_end = max(tc[1], ac[1])
     if cleanup_start is None and (_SETTINGS["CONSTANT_FLUX"] or _SETTINGS["CONSTANT_FIELD"]):
         cleanup_start = _READ_CLEANUP_START
@@ -1205,7 +1266,7 @@ def cavity_gate_time(direction, source="hyperfine"):
         first = PREP[1]
         end = (first if _SETTINGS['CONSTANT_FLUX'] else max(first, TC[1])) + max(.04, 2/max(rate, 1.))
         prep_h, prep_ops = optical_protocol([(0, PREP)])
-        h = qt.QobjEvo([*transfer_couplings('write', float('inf')), H_anharm,
+        h = qt.QobjEvo([*transfer_couplings('write', float('inf')), H_anharm, *transmon_drive_terms(),
             [n,cavity_error], [Nt,delta_t], [Pr0,delta_r0], [Pr1,delta_r1],
             [Pwrong_base,delta_wrong], *extra_atomic_terms(electric_field)]) + prep_h
         cops = collapse_operators(_DISSIPATION_MODEL, flux, electric_field,
@@ -1575,13 +1636,36 @@ def plot_storage_fidelity(ax, save=False):
         print(f"Saved {output}", flush=True)
 
 
-def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False):
-    global _READ_CLEANUP_START, _READ_TC_START, _WRITE_TIMING_ACTIVE, _WRITE_GATE_TIME, _READ_GATE_TIME
+def prepare_read_timing(work, source="hyperfine", roundtrip=False, search_start=0):
+    """Set the standard retrieval timing and return its diagnostics."""
+    global _READ_CLEANUP_START, _READ_TC_START, _READ_GATE_TIME
     _READ_CLEANUP_START = None
     _READ_TC_START = None
     _READ_GATE_TIME = None
     transfer_fidelity_data.cache_clear()
     storage_fidelity_data.cache_clear()
+    timing_search = None
+    read_gate = None
+    if _SETTINGS["CONSTANT_FLUX"] or _SETTINGS["CONSTANT_FIELD"]:
+        if _SETTINGS['COUPLING_SWITCH_MODE'] != 'always_on':
+            progress.update(work['start'], 'Setting destination coupling time')
+            read_gate = selected_coupling_switch('read',source)
+            _READ_GATE_TIME = read_gate['time_us']
+            print(f"Idealized transmon-cavity coupling switch ({read_gate['mode']}): {_READ_GATE_TIME*1000:.2f} ns", flush=True)
+    immediate = immediate_constant_field_read(_SETTINGS) or immediate_constant_flux_read(_SETTINGS)
+    if (_SETTINGS["CONSTANT_FLUX"] or _SETTINGS["CONSTANT_FIELD"]) and not immediate:
+        with progress.scope(search_start,work['selected']*.8,'Searching read timing'):
+            timing_search = (optimize_constant_field_readout(source,roundtrip=roundtrip) if _SETTINGS['CONSTANT_FIELD']
+                             else optimize_constant_flux_readout(source,roundtrip=roundtrip))
+        _READ_CLEANUP_START = timing_search["cleanup_start_us"]
+        _READ_TC_START = timing_search.get('tc_start_us')
+        print(f"Best sampled retrieval time: {timing_search['retrieval_time_us'] * 1000:.2f} ns; "
+              f"six-state mean joint fidelity: {timing_search['mean_six_state_joint_fidelity']:.6f}", flush=True)
+    return read_gate, timing_search
+
+
+def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False):
+    global _WRITE_TIMING_ACTIVE, _WRITE_GATE_TIME
     work=progress.transfer_stages(_SETTINGS)
     if roundtrip and source != "hyperfine":
         raise ValueError("Round trip retrieves from hyperfine memory.")
@@ -1596,27 +1680,15 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
             write_gate = selected_coupling_switch('write')
             _WRITE_GATE_TIME = write_gate['time_us']
             configure_write_atom_start(_NOMINAL_AC[0],honor_tc=True)
-        with progress.scope(work['start'],work['selected']*.35,'Searching round-trip write timing'):
-            write_timing_search = (optimize_constant_field_write() if _SETTINGS['CONSTANT_FIELD'] else
-                                   optimize_constant_field_write(atom_start=max(_WRITE_GATE_TIME,PREP[1]+GAP)) if _WRITE_GATE_TIME is not None else
-                                   optimize_constant_flux_write())
-        configure_write_atom_start(write_timing_search['atom_start_us'],mapping_start=write_timing_search.get('mapping_start_us'))
-        _WRITE_TIMING_ACTIVE = True
-    timing_search = None
-    read_gate = None
-    if _SETTINGS["CONSTANT_FLUX"] or _SETTINGS["CONSTANT_FIELD"]:
-        if _SETTINGS['COUPLING_SWITCH_MODE'] != 'always_on':
-            progress.update(work['start'], 'Setting destination coupling time')
-            read_gate = selected_coupling_switch('read',source)
-            _READ_GATE_TIME = read_gate['time_us']
-            print(f"Idealized transmon-cavity coupling switch ({read_gate['mode']}): {_READ_GATE_TIME*1000:.2f} ns", flush=True)
-        with progress.scope(work['selected']*(.35 if write_timing_search else 0),work['selected']*.8,'Searching read timing'):
-            timing_search = (optimize_constant_field_readout(source,roundtrip=roundtrip) if _SETTINGS['CONSTANT_FIELD']
-                             else optimize_constant_flux_readout(source,roundtrip=roundtrip))
-        _READ_CLEANUP_START = timing_search["cleanup_start_us"]
-        _READ_TC_START = timing_search.get('tc_start_us')
-        print(f"Best sampled retrieval time: {timing_search['retrieval_time_us'] * 1000:.2f} ns; "
-              f"six-state mean joint fidelity: {timing_search['mean_six_state_joint_fidelity']:.6f}", flush=True)
+        if _FIXED_WRITE_WAIT_NS is None:
+            with progress.scope(work['start'],work['selected']*.35,'Searching round-trip write timing'):
+                write_timing_search = (optimize_constant_field_write() if _SETTINGS['CONSTANT_FIELD'] else
+                                       optimize_constant_field_write(atom_start=max(_WRITE_GATE_TIME,PREP[1]+GAP)) if _WRITE_GATE_TIME is not None else
+                                       optimize_constant_flux_write())
+            configure_write_atom_start(write_timing_search['atom_start_us'],mapping_start=write_timing_search.get('mapping_start_us'))
+            _WRITE_TIMING_ACTIVE = True
+    read_gate, timing_search = prepare_read_timing(
+        work, source, roundtrip, search_start=work['selected']*.35 if write_timing_search else 0)
     progress.update(work["start"], "Calculating storage and read dynamics")
     theta = np.deg2rad(parameter("INPUT_THETA", 90.0))
     phi = np.deg2rad(parameter("INPUT_PHI", 60.0))
@@ -1730,8 +1802,8 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
             ["Storage hold before readout", f"{STORAGE:g} µs"],
             ["Readout duration (including optical operations)", f"{ts[-1] * 1000:.2f} ns"],
             ["Total storage + readout duration", f"{STORAGE + ts[-1]:.6g} µs"],
-            ["Atom–cavity rounded pulse", f"{(AC[1] - AC[0]) * 1000:.2f} ns"],
-            ["Cavity–transmon rounded pulse", f"{(TC[1] - TC[0]) * 1000:.2f} ns"],
+            ["Atom–cavity rounded pulse", f"{np.diff(stage_intervals['Atom to cavity'])[0] * 1000:.2f} ns"],
+            ["Cavity–transmon rounded pulse", f"{np.diff(stage_intervals['Cavity to transmon'])[0] * 1000:.2f} ns"],
             [f"Joint fidelity: {pair[0]} → g", f"{input_fidelities[0]:.2%}"],
             [f"Joint fidelity: {pair[1]} → e", f"{input_fidelities[1]:.2%}"],
             ["Joint fidelity: + → +", f"{input_fidelities[2]:.2%}"],
@@ -2251,7 +2323,10 @@ if __name__ == "__main__":
         from hybrid_panel import launch
         launch(backend_path=Path(__file__).resolve())
         raise SystemExit(0)
+    from control_study import add_arguments
+
     parser = argparse.ArgumentParser()
+    add_arguments(parser)
     parser.add_argument("--stop-file", help=argparse.SUPPRESS)
     parser.add_argument("--progress", action="store_true", help="Emit structured panel progress.")
     parser.add_argument("--parameter-sweep", action="store_true", help="Sweep one model input and compare write/read fidelities.")
@@ -2292,12 +2367,18 @@ if __name__ == "__main__":
     progress.enable(args.progress or os.environ.get("HYBRID_SIM_PROGRESS")=="1")
     _ASSISTANT_OUTPUT = args.assistant_output
     selected_modes = sum((args.paper_figure, args.retrieve, args.roundtrip,
-                          args.leakage_scan, args.all_figures, args.write_paper_figure, args.write_only, args.tolerance_scan, args.simultaneous, args.parameter_sweep, bool(args.sweep_point)))
+                          args.leakage_scan, args.all_figures, args.write_paper_figure, args.write_only, args.tolerance_scan, args.simultaneous, args.parameter_sweep, bool(args.sweep_point), bool(args.control_study)))
     if selected_modes > 1:
         parser.error("Choose one figure mode, or use --all-figures.")
+    if not args.control_study and any(value is not None for value in (
+            args.ratios, args.atomic_couplings, args.protocols, args.duration_scales,
+            args.optimization_budget)):
+        parser.error("Control study options require --control-study.")
     if args.all_figures and args.check:
         parser.error("--check runs verification separately from --all-figures.")
-    if not args.simultaneous:
+    if args.control_study and args.check:
+        parser.error("--check runs verification separately from --control-study.")
+    if not (args.simultaneous or args.control_study):
         diagnostics = derived(_SETTINGS)
         print(f"Pulse-peak detuning (MHz): "
               f"transmon-cavity={diagnostics['transmon_swap_detuning_MHz']:.6g}; "
@@ -2311,6 +2392,16 @@ if __name__ == "__main__":
             from parameter_sweep import evaluate_point, atomic_json
             directions = ("write", "read") if args.sweep_direction == "both" else (args.sweep_direction,)
             atomic_json(args.sweep_point, evaluate_point(sys.modules[__name__], directions))
+        elif args.control_study:
+            import control_study
+            try:
+                control_study.run(_SETTINGS, args.control_study, ratios=args.ratios,
+                                  atomic_couplings=args.atomic_couplings, protocols=args.protocols,
+                                  duration_scales=args.duration_scales,
+                                  optimization_budget=args.optimization_budget, save=args.save,
+                                  output_directory=_ASSISTANT_OUTPUT)
+            except ValueError as exc:
+                parser.error(str(exc))
         elif args.parameter_sweep:
             import parameter_sweep
             try:

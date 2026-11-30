@@ -4,6 +4,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, Slider
+from parameter_sweep import export_summary
 from population_labels import resolved_population_labels, population_legend
 
 
@@ -30,19 +31,31 @@ class SweepFigure:
         self.figure.canvas.manager.set_window_title(title+' — parameter sweep')
         self.heading = self.figure.suptitle('', fontsize=16, y=.98)
         self.input_label = self.figure.text(.5, .175, '', ha='center', fontsize=10)
+        self.export_status = self.figure.text(.5, .054, '', ha='center', fontsize=8, wrap=True)
         self.footer = self.figure.text(.5, .02, 'Drag the sweep slider or use Previous / Next to select a simulated point.\n'
                          'Noise and storage included; no output phase correction. '
                          'Configured tolerance ranges are included when enabled.', ha='center', fontsize=9)
-        slider_axis = self.figure.add_axes((.27, .10, .40, .025))
+        slider_axis = self.figure.add_axes((.24, .10, .34, .025))
         slider_axis.text(0, 1.6, report['parameter'], transform=slider_axis.transAxes, fontsize=10)
         self.slider = Slider(slider_axis, '', 0, len(report['results'])-1,
                              valinit=0, valstep=1, valfmt='%0.0f')
         self.previous_button = Button(self.figure.add_axes((.07, .09, .10, .045)), 'Previous')
+        self.export_button = Button(self.figure.add_axes((.70, .09, .15, .045)), 'Export summary')
         self.next_button = Button(self.figure.add_axes((.87, .09, .07, .045)), 'Next')
         self.slider.on_changed(self.select)
         self.previous_button.on_clicked(lambda event: self.move(-1))
+        self.export_button.on_clicked(self.save_summary)
         self.next_button.on_clicked(lambda event: self.move(1))
         self.draw_point(0)
+
+    def save_summary(self, _event):
+        try:
+            path = export_summary(self.report, self.folder)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.export_status.set_text(f'Could not export sweep summary: {exc}')
+        else:
+            self.export_status.set_text(f'Saved sweep summary to {path.absolute()}')
+        self.figure.canvas.draw_idle()
 
     def move(self, amount):
         self.slider.set_val(max(0, min(len(self.report['results'])-1, self.index+amount)))

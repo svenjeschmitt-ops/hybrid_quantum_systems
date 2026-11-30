@@ -6,7 +6,8 @@ from atomic_model import AtomicModel
 from pulse_shapes import parse_shapes, pulse_window
 from hybrid_settings import (calculated_swap_field, calculated_transmon_frequency,
                              derived, effective_controls, pulse_intervals, validate,
-                             constant_field_intervals)
+                             constant_field_intervals, fixed_constant_flux_intervals,
+                             fixed_control_write_wait, immediate_constant_field_read)
 
 
 def control_preview(settings, direction='write', times=None, report=None):
@@ -23,9 +24,15 @@ def control_preview(settings, direction='write', times=None, report=None):
                             values['transmon_pulse_duration_us'],
                             values['atom_pulse_duration_us'], direction)
     mapping_start = max(tc[1], ac[1])+config['GAP']
+    fixed = fixed_constant_flux_intervals(config, prep[1], values['atom_pulse_duration_us'], direction)
+    fixed_timing = fixed is not None
+    if fixed_timing:
+        tc, ac, mapping_start = fixed
     if config['CONSTANT_FIELD']:
+        fixed_write = direction == 'write' and fixed_control_write_wait(config) is not None
+        fixed_timing = fixed_write or (direction == 'read' and immediate_constant_field_read(config))
         tc, ac, mapping_start = constant_field_intervals(
-            config, prep[1]+config['GAP'] if config['CONSTANT_FLUX'] or direction == 'read' else tc[0],
+            config, prep[1]+config['GAP'] if config['CONSTANT_FLUX'] or direction == 'read' or fixed_write else tc[0],
             values['transmon_pulse_duration_us'], direction)
     mapping = (mapping_start, mapping_start+(max(optical0, optical1) if direction == 'write' else optical0))
     if report is not None:
@@ -60,7 +67,10 @@ def control_preview(settings, direction='write', times=None, report=None):
     def window(interval, channel):
         return pulse_window(times, *interval, shapes, channel)
     flux = controls['PHI_PARK']+(controls['PHI_SWAP']-controls['PHI_PARK'])*window(tc, 'flux')
-    field = controls['E_PARK']+(calculated_swap_field(controls)-controls['E_PARK'])*window(ac, 'voltage')
+    if config['CONSTANT_FIELD']:
+        field = np.full_like(times, controls['E_PARK'])
+    else:
+        field = controls['E_PARK']+(calculated_swap_field(controls)-controls['E_PARK'])*window(ac, 'voltage')
     start = mapping[0]
     if direction == 'write':
         optical_0 = config['OMEGA']*(window((0., optical0), 'optical0') + window((start, start+optical0), 'optical0'))
@@ -68,6 +78,8 @@ def control_preview(settings, direction='write', times=None, report=None):
     else:
         optical_0 = config['OMEGA']*(window((0., optical0), 'optical0') + window((start, start+optical0), 'optical0'))
         optical_1 = config['OMEGA_1']*window((0., optical1), 'optical1')
+    transmon_ef = (config['OMEGA_EF'] * pulse_window(times, 0., optical0, {}, 'transmon_ef')
+                   if direction == 'write' else np.zeros_like(times))
     voltage = config['GAP_CM']*(field-config['STRAY_FIELD'])
     transmon = np.array([calculated_transmon_frequency(config, phi)-config['FC'] for phi in flux])
     atom = np.asarray(AtomicModel(config).transition(field))-config['FC']
@@ -77,13 +89,16 @@ def control_preview(settings, direction='write', times=None, report=None):
         voltage = np.asarray(series['electrode_voltage_V'], dtype=float)
         transmon = np.asarray(series['transmon_detuning_MHz'], dtype=float)
         atom = np.asarray(series['atom_detuning_MHz'], dtype=float)
-        if any(values.shape != times.shape for values in (flux,voltage,transmon,atom)):
+        transmon_ef = np.asarray(series.get('transmon_ef_rabi_MHz', transmon_ef), dtype=float)
+        if any(values.shape != times.shape for values in (flux, voltage, transmon, atom, transmon_ef)):
             raise ValueError('Run report control traces do not match their time axis')
     switch = report.get('summary',{}).get('idealized_coupling_switch') if report else None
     return dict(settings=config, direction=direction, source='simulation' if report is not None else 'nominal',
+                fixed_timing=fixed_timing,
                 coupling_switch_us=(float(switch['time_us']) if switch else nominal_switch if report is None else None),
                 time_us=times.tolist(), flux=flux.tolist(), voltage=voltage.tolist(),
                 optical0=optical_0.tolist(), optical1=optical_1.tolist(),
+                transmon_ef=transmon_ef.tolist(),
                 transmon_detuning=transmon.tolist(), atom_detuning=atom.tolist(),
                 stages=dict(preparation=prep, flux=tc, voltage=ac, mapping=mapping),
                 delay_ns=1000*((ac[0]+ac[1])-(tc[0]+tc[1]))/2,

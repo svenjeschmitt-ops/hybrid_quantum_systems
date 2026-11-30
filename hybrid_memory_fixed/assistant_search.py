@@ -12,7 +12,8 @@ import tempfile
 import time
 
 from hybrid_settings import (DEFAULTS, coupling_strengths, calculated_swap_field, calculated_transmon_frequency,
-                             derived, resonant_flux, resonant_field, validate, active_delay_keys, pulse_intervals)
+                             derived, resonant_flux, resonant_field, validate, active_delay_keys, pulse_intervals,
+                             immediate_constant_flux_read)
 from atomic_model import AtomicModel
 from simulation_output import real_probability
 from assistant_calculations import (MODES, CONTROL_FIELDS, ComparisonCancelled, _score,
@@ -512,7 +513,9 @@ def screen(b, mode, stage='joint'):
         read_tc,read_ac=pulse_intervals(b._SETTINGS,max(b.T_OPT,b.T_OPT_1)+b.GAP,b.TC_DURATION,b.AC_DURATION,'read')
         separated = all(b.TC[1] <= b.AC[0]+1e-12 if direction=='write' else read_ac[1] <= read_tc[0]+1e-12
                         for direction in MODES[mode])
-        if separated and not switched:
+        fixed_field_pulse = b._SETTINGS['CONSTANT_FLUX'] and (
+            b._FIXED_WRITE_WAIT_NS is not None or immediate_constant_flux_read(b._SETTINGS))
+        if separated and not switched and not fixed_field_pulse:
             return sequential_screen(b, mode, stage)
     if mode.startswith('Simultaneous cavity resonance:'):
         from simultaneous_coupling import model

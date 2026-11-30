@@ -63,6 +63,23 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
+def export_summary(report, folder):
+    """Save the summaries and basis outputs for every completed sweep point."""
+    results = []
+    for index, row in enumerate(report['results'], start=1):
+        point = json.loads((folder / row['data_file']).read_text(encoding='utf-8'))
+        directions = {}
+        for direction, data in point['directions'].items():
+            figure_report = data['figure_report']
+            directions[direction] = {key: figure_report[key]
+                                     for key in ('metadata', 'summary', 'basis_outputs')}
+        results.append({'point': index, **row, 'directions': directions})
+
+    path = folder / 'parameter_sweep_summary.json'
+    atomic_json(path, {**report, 'completed_points': len(results), 'results': results})
+    return path
+
+
 def evaluate_point(b, directions):
     """Selected-input dynamics and unconditional joint overlaps, with storage."""
     import matplotlib.pyplot as plt

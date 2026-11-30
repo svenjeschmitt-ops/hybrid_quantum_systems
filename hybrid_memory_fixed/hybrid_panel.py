@@ -54,7 +54,13 @@ MODES = [
 # Symbols use the same notation as the equations beneath each tab.
 PARAMETER_SYMBOLS = {
     "CONSTANT_FLUX": r"\phi(t)=\phi_{\mathrm{swap}}",
+    "IMMEDIATE_CONSTANT_FLUX_READ": r"t_{\mathrm{wait}}=0",
+    "IMMEDIATE_CONSTANT_FLUX_WRITE": r"t_{\mathrm{wait,write}}=0",
+    "CONSTANT_FLUX_WRITE_WAIT_NS": r"t_{\mathrm{wait,write}}",
     "CONSTANT_FIELD": r"E(t)=V_{\mathrm{swap}}/\ell+E_{\mathrm{stray}}",
+    "IMMEDIATE_CONSTANT_FIELD_READ": r"t_{\mathrm{wait}}=0",
+    "IMMEDIATE_CONSTANT_FIELD_WRITE": r"t_{\mathrm{wait,write}}=0",
+    "CONSTANT_FIELD_WRITE_WAIT_NS": r"t_{\mathrm{wait,write}}",
     "COUPLING_SWITCH_MODE": r"g_{\mathrm{dest}}(t)",
     "WRITE_COUPLING_START_NS": r"t_{\mathrm{on,write}}",
     "READ_COUPLING_START_NS": r"t_{\mathrm{on,read}}",
@@ -69,6 +75,7 @@ PARAMETER_SYMBOLS = {
     "EJ_MAX": r"\epsilon_{J,\max}=E_{J,\max}/h",
     "ASYMMETRY": r"d",
     "PHI_PARK": r"\phi_{\mathrm{park}}",
+    "OMEGA_EF": r"\Omega_{ef}/(2\pi)",
     "G_TC_MHZ": r"g_{TC}/(2\pi)",
     "G_AC_MHZ": r"g_{AC}/(2\pi)",
     "BETA": r"\beta",
@@ -158,9 +165,10 @@ SECTION_EQUATIONS = {
             r"$f_{T,\mathrm{int}}=f_T(\phi_{\mathrm{swap}}),\qquad f_{T,\mathrm{park}}=f_T(\phi_{\mathrm{park}})$",
             r"$\Delta_{T,\mathrm{int}}=2\pi(f_{T,\mathrm{int}}-f_c),\qquad \mathrm{resonance}:\ f_{T,\mathrm{int}}=f_c$",
             r"$\phi(t)=\phi_{\mathrm{park}}+[\phi_{\mathrm{swap}}-\phi_{\mathrm{park}}]w_{TC}(t)$",
-            r"$\Delta_{T,\mathrm{park}}=2\pi(f_{T,\mathrm{park}}-f_c),\qquad H_T(t)/\hbar=\Delta_T(t)\hat n_T$",
+            r"$H_T(t)/\hbar=\Delta_T(t)\hat n_T-2\pi\epsilon_C |f\rangle\langle f|$",
+            r"$f_{ef}(\phi)=f_T(\phi)-\epsilon_C$",
         ),
-        'Energies divided by h: MHz. d: SQUID asymmetry. n̂_T is the excitation operator for the two-state transmon. Equations use nominal controls. Hold flux constant uses the entered pulse-peak flux throughout; interpret φ_park = φ_swap in these equations. Otherwise w_TC is a sin² excursion. The optional idealized switch in Couplings controls the destination coupling independently of flux. See Tolerances for static errors.',
+        'Energies divided by h are in MHz. n̂_T counts excitations in the g, e and f ladder. The write preparation pulse drives e ↔ f at the nominal parking flux. With constant flux, the entered peak flux sets both the carrier and the transmon frequency throughout. Set the peak Rabi frequency to zero to disable the drive. For a nominal π pulse, match the h0 ↔ r0 peak Rabi frequency.',
     ),
     "Coupling parameters": (
         (
@@ -224,10 +232,10 @@ SECTION_EQUATIONS = {
         (
             r"$\mathcal{H}=H/\hbar,\quad \dot\rho=-i[\mathcal{H},\rho]+\sum_k\left(L_k\rho L_k^\dagger-\frac{1}{2}\{L_k^\dagger L_k,\rho\}\right)$",
             r"$i\,\frac{d|\psi\rangle}{dt}=\mathcal{H}|\psi\rangle\quad\mathrm{(noiseless)},\qquad \Delta t_{\mathrm{internal}}\leq\Delta t_{\max}=\mathrm{MAX\_STEP}$",
-            r"$D=2\times2\times6=24$",
+            r"$D=3\times2\times6=36$",
         ),
-        "The transmon and cavity each have two fixed states; the cavity states are zero and one photon. The atom has six fixed states: h0, h1, r0, r1, loss, and the unwanted Rydberg state. "
-        "The Hamiltonian ℋ is in rad/μs; collapse rates are in 1/μs. Compare solver steps when checking numerical convergence. The cavity cannot contain two or more photons. Higher transmon levels and additional atomic leakage pathways are not modeled.",
+        "The transmon has three states (g, e, f), the cavity has zero or one photon, and the atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
+        "The Hamiltonian ℋ is in rad/μs. Collapse rates are in 1/μs. Compare solver steps when checking numerical convergence.",
     ),
 }
 
@@ -443,7 +451,8 @@ class ParameterPanel:
         for value in self.entries.values():
             value.trace_add("write",self.update_swap_rates)
             value.trace_add("write",self.pulse_preview.schedule)
-        for key in ("CONSTANT_FLUX", "CONSTANT_FIELD", "COUPLING_SWITCH_MODE"):
+        for key in ("CONSTANT_FLUX", "CONSTANT_FIELD", "COUPLING_SWITCH_MODE",
+                    "IMMEDIATE_CONSTANT_FIELD_WRITE", "IMMEDIATE_CONSTANT_FLUX_WRITE"):
             self.entries[key].trace_add("write",self.update_coupling_mode)
         self.mode.trace_add("write",self.update_swap_rates)
         self.update_coupling_mode()
@@ -504,6 +513,14 @@ class ParameterPanel:
             self.input_widgets[key].configure(state="disabled" if manual else "normal")
         constant_flux=self.entries['CONSTANT_FLUX'].get() in ('1','1.0')
         constant_field=self.entries['CONSTANT_FIELD'].get() in ('1','1.0')
+        for control, active in (('CONSTANT_FIELD', constant_field and not constant_flux),
+                                ('CONSTANT_FLUX', constant_flux and not constant_field)):
+            read_key, write_key = f'IMMEDIATE_{control}_READ', f'IMMEDIATE_{control}_WRITE'
+            for key in (read_key, write_key):
+                self.input_widgets[key].configure(state='normal' if active else 'disabled')
+            immediate_write = self.entries[write_key].get() in ('1', '1.0')
+            self.input_widgets[f'{control}_WRITE_WAIT_NS'].configure(
+                state='normal' if active and not immediate_write else 'disabled')
         manual_switch = self.entries['COUPLING_SWITCH_MODE'].get().lower() == 'manual'
         for key in ('WRITE_COUPLING_START_NS','READ_COUPLING_START_NS'):
             self.input_widgets[key].configure(state='normal' if manual_switch else 'disabled')
@@ -900,12 +917,14 @@ class ParameterPanel:
             return
         detuning=d['transmon_swap_detuning_MHz']
         condition="resonant" if abs(detuning)<1e-8 else "detuned"
+        drive_info = (f"Write e ↔ f carrier: {d['transmon_ef_drive_frequency_MHz']:.6g} MHz, "
+                      f"pulse duration: {1000*d['optical_pi_pulse_us']:.6g} ns.")
         self.transmon_tuning.set(
             f"Transmon {d['transmon_interaction_frequency_MHz']:.6g} MHz; cavity {config['FC']:.6g} MHz.\n"
             f"Interaction detuning (f_T - f_c): {detuning:+.6g} MHz ({condition}).\n"
             f"Parked transmon {d['transmon_park_frequency_MHz']:.6g} MHz; "
             f"detuning: {d['transmon_park_frequency_MHz']-config['FC']:+.6g} MHz.\n"
-            "Tune the interaction flux to set the transmon resonance frequency.")
+            f"{drive_info}")
         if config['CONSTANT_FLUX']:
             try:
                 reference = f"Bare cavity resonance is at flux {resonant_flux(config):.6g} Φ/Φ₀."
@@ -915,7 +934,7 @@ class ParameterPanel:
                 f"Constant entered flux: {d['swap_flux']:.6g}.\n"
                 f"Transmon frequency: {d['transmon_interaction_frequency_MHz']:.6g} MHz; detuning: {detuning:+.6g} MHz.\n"
                 f"{reference}\n"
-                "Parked flux is unused; the entered pulse-peak flux stays constant.")
+                f"{drive_info}")
         self.swap_rates.set(
             f"{'Manual' if config['DIRECT_COUPLING'] else 'Calculated'} couplings g/(2π): TC {d['transmon_coupling_MHz']:.5g}; AC {d['atom_coupling_MHz']:.5g} MHz.\n"
             f"Nominal resonant swap frequencies: TC {d['transmon_swap_frequency_MHz']:.5g} MHz; "

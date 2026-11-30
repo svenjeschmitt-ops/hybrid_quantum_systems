@@ -1,10 +1,12 @@
 """The timing search scores the actual complete readout for all six inputs."""
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
 import backend as b
+from assistant_search import load_backend
 from hybrid_settings import constant_field_intervals
 from pulse_preview import control_preview
 
@@ -159,6 +161,81 @@ class ConstantFluxTimingTests(unittest.TestCase):
             self.assertAlmostEqual(np.sin(np.pi * frequency * start) ** 2, 1.)
             self.assertAlmostEqual(timing["write_time_us"],
                                    start + b.AC_DURATION + b.GAP + max(b.T_OPT, b.T_OPT_1))
+
+    def test_immediate_constant_field_readout_matches_preview(self):
+        settings = {"CONSTANT_FIELD": 1, "CONSTANT_FLUX": 0,
+                    "IMMEDIATE_CONSTANT_FIELD_READ": 1}
+        with patch.dict(b._SETTINGS, settings), patch.object(b, "E_PARK", b.E_SWAP):
+            _, _, stages, _, _ = b.retrieval_model()
+            stages = dict(stages)
+            preview = control_preview(b._SETTINGS, "read")
+            optical_end = stages["Memory to Rydberg"][1]
+            flux_start, flux_end = stages["Cavity to transmon"]
+            self.assertAlmostEqual(flux_start, optical_end)
+            self.assertAlmostEqual(preview["stages"]["flux"][0], optical_end)
+            self.assertTrue(np.allclose(preview["voltage"], b.V_SWAP))
+            self.assertAlmostEqual(stages["Return atom to h0"][0], flux_end + b.GAP)
+
+    def test_fixed_constant_field_write_wait_begins_at_flux_end(self):
+        settings = dict(b._SETTINGS, CONSTANT_FIELD=1, CONSTANT_FLUX=0,
+                        CONSTANT_FIELD_WRITE_WAIT_NS=5.0)
+        for enabled, wait_us in ((0, 0.005), (1, 0.0)):
+            with self.subTest(immediate_write=enabled):
+                preview = control_preview(
+                    dict(settings, IMMEDIATE_CONSTANT_FIELD_WRITE=enabled), "write")
+                stages = preview["stages"]
+                flux_start, flux_end = stages["flux"]
+                self.assertAlmostEqual(flux_start, stages["preparation"][1])
+                self.assertAlmostEqual(stages["mapping"][0], flux_end + wait_us)
+                self.assertTrue(np.allclose(preview["voltage"], b.V_SWAP))
+
+    def test_immediate_electric_field_read_starts_after_both_optical_arms(self):
+        settings = dict(CONSTANT_FLUX=1, IMMEDIATE_CONSTANT_FLUX_READ=1, OMEGA_1=50)
+        with tempfile.TemporaryDirectory() as scratch:
+            model = load_backend(settings, scratch)
+            with patch.object(model, "optimize_constant_flux_readout") as search:
+                _, timing = model.prepare_read_timing({"start": 0, "selected": .2})
+                search.assert_not_called()
+            self.assertIsNone(timing)
+            view = control_preview(settings, "read")
+            self.assertTrue(view["fixed_timing"])
+            for source, start in (("hyperfine", model.T_OPT_1), ("rydberg", 0.0)):
+                with self.subTest(source=source):
+                    _, times, intervals, flux, voltage = model.retrieval_model(source)
+                    stages = dict(intervals)
+                    atom_start, atom_end = stages["Atom to cavity"]
+                    self.assertAlmostEqual(atom_start, start)
+                    self.assertAlmostEqual(atom_end - atom_start, model.AC_DURATION)
+                    self.assertAlmostEqual(stages["Return atom to h0"][0], atom_end + model.GAP)
+                    self.assertAlmostEqual(voltage((atom_start + atom_end)/2), model.V_SWAP)
+                    self.assertTrue(all(flux(t) == model.PHI_SWAP for t in times))
+                    if source == "hyperfine":
+                        self.assertEqual(view["stages"]["voltage"], stages["Atom to cavity"])
+                        self.assertEqual(view["stages"]["mapping"], stages["Return atom to h0"])
+
+    def test_fixed_electric_field_write_matches_preview_and_keeps_manual_switch(self):
+        settings = dict(CONSTANT_FLUX=1, CONSTANT_FLUX_WRITE_WAIT_NS=5,
+                        COUPLING_SWITCH_MODE="manual", WRITE_COUPLING_START_NS=12)
+        with tempfile.TemporaryDirectory() as scratch:
+            for enabled, wait_us in ((0, .005), (1, 0.)):
+                with self.subTest(immediate_write=enabled):
+                    config = dict(settings, IMMEDIATE_CONSTANT_FLUX_WRITE=enabled)
+                    model = load_backend(config, scratch)
+                    with patch.object(model, "optimize_constant_field_write") as search, \
+                         patch.object(model, "optimize_constant_flux_write") as flux_search:
+                        switch, timing = model.prepare_write_timing({"start": 0, "selected": .2})
+                        search.assert_not_called()
+                        flux_search.assert_not_called()
+                    self.assertIsNone(timing)
+                    self.assertAlmostEqual(switch["time_us"], .012)
+                    self.assertAlmostEqual(model.AC[0], model.PREP[1])
+                    self.assertAlmostEqual(model.MAP[0], model.AC[1] + wait_us)
+                    view = control_preview(config, "write")
+                    self.assertTrue(view["fixed_timing"])
+                    self.assertEqual(view["stages"]["voltage"], model.AC)
+                    self.assertEqual(view["stages"]["mapping"], model.MAP)
+                    self.assertTrue(np.allclose(view["flux"], model.PHI_SWAP))
+        self.assertFalse(control_preview(dict(settings, CONSTANT_FIELD=1), "write")["fixed_timing"])
 
     def test_write_search_matches_independent_complete_writes(self):
         inputs = ((1, 0), (0, 1), (1, 1), (1, -1), (1, 1j), (1, -1j))

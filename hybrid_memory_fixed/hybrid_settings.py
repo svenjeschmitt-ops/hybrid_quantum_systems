@@ -20,7 +20,11 @@ FIELDS = [
 ("Cavity and transmon","EJ_MAX","Maximum Josephson energy / h","MHz",20000.0,"positive"),
 ("Cavity and transmon","ASYMMETRY","SQUID junction asymmetry","dimensionless",0.10,"nonnegative"),
 ("Cavity and transmon","CONSTANT_FLUX","Hold flux constant at entered value","",0,"boolean"),
+("Cavity and transmon","IMMEDIATE_CONSTANT_FLUX_READ","Start readout electric-field pulse immediately after optical preparation","",0,"boolean"),
+("Cavity and transmon","IMMEDIATE_CONSTANT_FLUX_WRITE","Start write optical mapping immediately after electric-field pulse","",0,"boolean"),
+("Cavity and transmon","CONSTANT_FLUX_WRITE_WAIT_NS","Write mapping wait after electric-field pulse","ns or auto","auto","optional_nonnegative"),
 ("Cavity and transmon","PHI_PARK","Parked transmon flux","Phi/Phi0",0.13284821090062188,"nonnegative"),
+("Cavity and transmon","OMEGA_EF","Write preparation e ↔ f peak Rabi frequency / 2pi","MHz",0.0,"nonnegative"),
 ("Coupling parameters","BETA","Capacitive participation beta","dimensionless",0.04,"positive"),
 ("Coupling parameters","V_ZPF_UV","Cavity zero-point voltage at transmon","uV",0.5,"positive"),
 ("Coupling parameters","D_01_EA0","Atomic transition dipole magnitude |d_01|","e a0",1000.0,"positive"),
@@ -42,6 +46,9 @@ FIELDS = [
 ("Atom and electrodes","STRAY_FIELD","Static stray electric field","V/cm",0.20,"free"),
 ("Atom and electrodes","V_SWAP","Applied voltage at pulse peak","V",0.3923668021130249,"free"),
 ("Atom and electrodes","CONSTANT_FIELD","Hold electric field constant at entered voltage","",0,"boolean"),
+("Atom and electrodes","IMMEDIATE_CONSTANT_FIELD_READ","Start readout flux pulse immediately after optical preparation","",0,"boolean"),
+("Atom and electrodes","IMMEDIATE_CONSTANT_FIELD_WRITE","Start write optical mapping immediately after flux pulse","",0,"boolean"),
+("Atom and electrodes","CONSTANT_FIELD_WRITE_WAIT_NS","Write mapping wait after flux pulse","ns or auto","auto","optional_nonnegative"),
 ("Atom and electrodes","E_PARK","Parked total electric field","V/cm",0.0,"free"),
 ("Atom and electrodes","F_WRONG_SPLIT","Unwanted-level frequency separation","MHz",1320.0,"free"),
 ("Atom and electrodes","REL_WRONG_DIPOLE","Relative unwanted optical amplitude","dimensionless",1.0,"nonnegative"),
@@ -245,14 +252,13 @@ def validate(values):
         raise ValueError("Invalid legacy cavity state count.") from None
     if legacy_nc != 2:
         raise ValueError("This model now has exactly 2 cavity states (0 and 1 photons); remove the previous NC setting to use the fixed model.")
-    # Expanded bases cannot be represented in the fixed two-by-six model.
-    legacy_nt = values.pop("NT", 2)
+    legacy_nt = values.pop("NT", 3)
     try:
         legacy_nt = float(legacy_nt)
     except (TypeError, ValueError):
         raise ValueError("Invalid legacy transmon level count.") from None
-    if legacy_nt != 2:
-        raise ValueError("This model now has exactly 2 transmon levels; remove the previous NT setting to use the fixed model.")
+    if legacy_nt not in (2, 3):
+        raise ValueError("This model has exactly 3 transmon levels (g, e, f).")
     legacy_levels = values.pop("RYDBERG_MANIFOLD", [])
     try:
         legacy_levels = json.loads(legacy_levels) if isinstance(legacy_levels, str) else legacy_levels
@@ -278,7 +284,7 @@ def validate(values):
         if rule == "pulse_shapes":
             config[key] = json.dumps(parse_shapes(config[key]), sort_keys=True)
             continue
-        if rule in ("optional_delay", "optional_optical_frequency") and (config[key] is None or str(config[key]).strip().lower() in ("auto", "none")):
+        if rule in ("optional_delay", "optional_optical_frequency", "optional_nonnegative") and (config[key] is None or str(config[key]).strip().lower() in ("auto", "none")):
             config[key] = None
             continue
         try:
@@ -289,7 +295,7 @@ def validate(values):
             raise ValueError(label + " must be finite.")
         if rule in ("positive", "optional_optical_frequency") and value <= 0:
             raise ValueError(label + " must be greater than zero.")
-        if rule == "nonnegative" and value < 0:
+        if rule in ("nonnegative", "optional_nonnegative") and value < 0:
             raise ValueError(label + " cannot be negative.")
         if rule == "boolean":
             if value not in (0, 1):
@@ -314,6 +320,10 @@ def validate(values):
             raise ValueError(label + " transmon flux must be between 0 and 0.5 Phi/Phi0.")
         if calculated_transmon_frequency(config, config[key]) <= 0:
             raise ValueError(label + " flux gives a nonpositive transmon frequency; use a transmon operating point with EJ >> EC.")
+    preparation_flux = config["PHI_SWAP"] if config["CONSTANT_FLUX"] else config["PHI_PARK"]
+    if (config["OMEGA_EF"] and
+            calculated_transmon_frequency(config, preparation_flux) <= config["EC"]):
+        raise ValueError("Write preparation flux must give a positive e ↔ f transition frequency when OMEGA_EF is enabled.")
     for label, value in coupling_strengths(config).items():
         if not math.isfinite(value) or value <= 0:
             raise ValueError(label + " must be finite and greater than zero for swap timing.")
@@ -345,6 +355,53 @@ def pulse_intervals(config, start, transmon_duration, atom_duration, direction="
             (origin+ac_start, origin+ac_start+atom_duration))
 
 
+def immediate_constant_field_read(config):
+    """Whether readout uses a pulsed transmon with no wait after preparation."""
+    return (config['CONSTANT_FIELD'] and not config['CONSTANT_FLUX']
+            and config.get('IMMEDIATE_CONSTANT_FIELD_READ', 0))
+
+
+def immediate_constant_flux_read(config):
+    """Whether readout starts the electric-field pulse as soon as preparation ends."""
+    return (config['CONSTANT_FLUX'] and not config['CONSTANT_FIELD']
+            and config.get('IMMEDIATE_CONSTANT_FLUX_READ', 0))
+
+
+def fixed_control_write_wait(config):
+    """Return the fixed wait in ns after the single active exchange pulse."""
+    if bool(config['CONSTANT_FIELD']) == bool(config['CONSTANT_FLUX']):
+        return None
+    constant = 'CONSTANT_FLUX' if config['CONSTANT_FLUX'] else 'CONSTANT_FIELD'
+    if config.get(f'IMMEDIATE_{constant}_WRITE'):
+        return 0.0
+    return config.get(f'{constant}_WRITE_WAIT_NS')
+
+
+def fixed_constant_field_write_wait(config):
+    """Return the fixed write wait when the flux is the only pulsed control."""
+    return fixed_control_write_wait(config) if config['CONSTANT_FIELD'] else None
+
+
+def fixed_constant_flux_intervals(config, preparation_end, atom_duration, direction):
+    """Return fixed timing for the electric-field pulse, when requested."""
+    if not config['CONSTANT_FLUX'] or config['CONSTANT_FIELD']:
+        return None
+    if direction == 'write':
+        wait = fixed_control_write_wait(config)
+        if wait is None:
+            return None
+        gap = wait/1000
+    elif direction == 'read':
+        if not immediate_constant_flux_read(config):
+            return None
+        gap = config['GAP']
+    else:
+        raise ValueError('direction must be write or read')
+    end = preparation_end + atom_duration
+    flux_marker = preparation_end if direction == 'write' else end
+    return (flux_marker, flux_marker), (preparation_end, end), end + gap
+
+
 def constant_field_intervals(config, start, transmon_duration, direction):
     """Estimate exchange timing when the atomic field has no voltage pulse."""
     couplings = coupling_strengths(config)
@@ -356,6 +413,11 @@ def constant_field_intervals(config, start, transmon_duration, direction):
     transmon_frequency = math.hypot(transmon_detuning, 2 * couplings['transmon_coupling_MHz'])
     transmon_half_swap = 1 / (2 * transmon_frequency) if transmon_frequency else 0.
     if direction == 'write':
+        fixed_wait = fixed_constant_field_write_wait(config)
+        if fixed_wait is not None:
+            flux_start = max(0., start - config['GAP'])
+            flux_end = flux_start + transmon_duration
+            return (flux_start, flux_end), (flux_end, flux_end), flux_end + fixed_wait/1000
         if config['CONSTANT_FLUX']:
             first = transmon_half_swap
             period = 1 / transmon_frequency if transmon_frequency else 0.
@@ -367,9 +429,14 @@ def constant_field_intervals(config, start, transmon_duration, direction):
             atom_start = tc[1] + config['GAP']
         ac = (atom_start, atom_start + atom_half_swap)
     elif direction == 'read':
-        ac = (start, start + atom_half_swap)
-        tc_start = ac[1] + config['GAP']
-        tc = (tc_start, tc_start + (transmon_half_swap if config['CONSTANT_FLUX'] else transmon_duration))
+        if immediate_constant_field_read(config):
+            tc_start = max(0., start - config['GAP'])
+            ac = (tc_start, tc_start)
+            tc = (tc_start, tc_start + transmon_duration)
+        else:
+            ac = (start, start + atom_half_swap)
+            tc_start = ac[1] + config['GAP']
+            tc = (tc_start, tc_start + (transmon_half_swap if config['CONSTANT_FLUX'] else transmon_duration))
     else:
         raise ValueError('direction must be write or read')
     return tc, ac, max(tc[1], ac[1]) + config['GAP']
@@ -379,6 +446,7 @@ def derived(config):
     c=effective_controls(validate(config))
     couplings=coupling_strengths(c)
     operating_point=transmon_operating_point(c)
+    park_frequency = calculated_transmon_frequency(c, c["PHI_PARK"])
     swap_field = calculated_swap_field(c)
     swap_voltage = c["V_SWAP"]
     swap_flux = c["PHI_SWAP"]
@@ -392,7 +460,8 @@ def derived(config):
         **delays,
         **couplings,
         **operating_point,
-        "transmon_park_frequency_MHz": calculated_transmon_frequency(c, c["PHI_PARK"]),
+        "transmon_park_frequency_MHz": park_frequency,
+        "transmon_ef_drive_frequency_MHz": park_frequency - c["EC"],
         "swap_field_V_per_cm": swap_field,
         "swap_voltage_V": swap_voltage,
         "swap_flux": swap_flux,

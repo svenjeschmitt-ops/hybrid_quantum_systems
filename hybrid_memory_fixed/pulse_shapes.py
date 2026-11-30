@@ -56,6 +56,8 @@ def pulse_window(t, start, end, shapes, channel):
     Gaussian and noise contributions are tapered by sin². Values are not
     normalized: changing the shape changes pulse area and potentially peaks.
     """
+    if start == end:
+        return 0.0 if np.ndim(t) == 0 else np.zeros_like(t, dtype=float)
     if np.isscalar(t):
         if t <= start or t >= end:
             return 0.0

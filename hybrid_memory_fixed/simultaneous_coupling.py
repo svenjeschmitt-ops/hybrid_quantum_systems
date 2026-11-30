@@ -83,11 +83,13 @@ def model(b, include_storage=True, direction="write"):
     terms = [*b.coupling_terms(field, info['g_TC_rad_per_us']), b.H_anharm,
              [b.n, b.cavity_error], [b.Nt, dt], [b.Pr0, d0], [b.Pr1, d1],
              [b.Pwrong_base, dw], *b.extra_atomic_terms(field)]
+    if direction == "write":
+        terms.extend(b.transmon_drive_terms())
     pulses = ([(0, prep), (0, (mapping[0], mapping[0]+b.T_OPT)), (1, (mapping[0], mapping[0]+b.T_OPT_1))] if direction == "write"
               else [(0, (0., b.T_OPT)), (1, (0., b.T_OPT_1)), (0, mapping)])
     h = qt.QobjEvo(terms)+b.optical_protocol(pulses, nominal_field)[0]
     points = [np.linspace(0, mapping[1], 1401), np.array([
-        *prep, start, (start+end)/2, end, *mapping,
+        *prep, sum(prep)/2, start, (start+end)/2, end, *mapping,
         *(point for _, interval in pulses for point in interval)])]
     if include_storage and b.STORAGE and direction == "write":
         points.append(np.linspace(mapping[1], finish, 301))
@@ -239,7 +241,8 @@ def run(b, save=False, direction="write"):
         'multilevel_populations': trace(times, **b.multilevel_metrics(states)),
         'populations': trace(times, **pops),
         'joint_fidelity': trace(times, fidelity=fidelity),
-        'controls': trace(times, flux=[flux(t) for t in times], voltage_V=[voltage(t) for t in times]),
+        'controls': trace(times, flux=[flux(t) for t in times], voltage_V=[voltage(t) for t in times],
+                          **({'transmon_ef_rabi_MHz': b.transmon_drive_envelope(times)} if writing else {})),
         'detunings_MHz': trace(times,
             transmon=[b.transmon_frequency(flux(t))-b.FC for t in times],
             atom=[b.atom_detuning_MHz(field(t), offsets=False) for t in times]),

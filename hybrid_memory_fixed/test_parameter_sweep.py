@@ -127,10 +127,12 @@ class SweepGridTests(unittest.TestCase):
                 'time_us': [0, 1], 'series': {name+'_'+side: [0, .25 if side=='low' else .27]
                     for name in (*names, 'flux', 'transmon_detuning', 'atom_detuning')
                     for side in ('low', 'high')}}
-            point['directions']['read'] = point['directions']['write']
+            point['directions']['read'] = {'figure_report': {**payload,
+                'summary': {**payload['summary'], 'displayed_metrics': [['Fidelity', '0.8', '0.7–0.9']]}}}
             path.write_text(json.dumps(point))
             viewer.slider.set_val(1)
-            self.assertEqual(len(viewer.population_axis.collections), 8)
+            # The aggregate unwanted Rydberg population has no shaded band.
+            self.assertEqual(len(viewer.population_axis.collections), 7)
             self.assertEqual(len(viewer.detuning_axis.collections), 2)
             self.assertEqual(len(viewer.control_axis.collections), 1)
             self.assertEqual(viewer.summary_axis.tables[0][1, 2].get_text().get_text(), '0.25–0.27')
@@ -138,12 +140,30 @@ class SweepGridTests(unittest.TestCase):
             viewer.slider.set_val(0)
             self.assertEqual(len(viewer.population_axis.collections), 0)
             viewer.slider.set_val(1)
-            self.assertEqual(len(viewer.population_axis.collections), 8)
+            self.assertEqual(len(viewer.population_axis.collections), 7)
+            from matplotlib.backend_bases import MouseEvent
+            x, y = viewer.export_button.ax.transAxes.transform((.5, .5))
+            for event in ('button_press_event', 'button_release_event'):
+                viewer.figure.canvas.callbacks.process(
+                    event, MouseEvent(event, viewer.figure.canvas, x, y, button=1))
+            export_path = Path(directory)/'parameter_sweep_summary.json'
+            exported = json.loads(export_path.read_text())
+            self.assertEqual(exported['completed_points'], 2)
+            first, second = exported['results']
+            self.assertEqual((first['point'], first['PHI_SWAP']), (1, .27))
+            self.assertEqual((second['point'], second['PHI_SWAP']), (2, .26))
+            self.assertEqual(first['directions']['write']['summary']['displayed_metrics'][0][1], '0.27')
+            self.assertEqual(second['directions']['write']['summary'], payload['summary'])
+            self.assertEqual(second['directions']['write']['basis_outputs'], payload['basis_outputs'])
+            self.assertEqual(second['directions']['read']['summary']['displayed_metrics'][0][1], '0.8')
+            self.assertNotIn('traces', second['directions']['write'])
+            self.assertIn(str(export_path), viewer.export_status.get_text())
+            self.assertEqual(viewer.index, 1)
             import matplotlib.pyplot as plt
             plt.close(viewer.figure)
             read_report = {'parameter': 'PHI_SWAP', 'unit': 'Phi/Phi0', 'results': [rows[1], rows[1]]}
             read_viewer = SweepFigure(backend, read_report, directory, 'read')
-            self.assertEqual(len(read_viewer.population_axis.collections), 8)
+            self.assertEqual(len(read_viewer.population_axis.collections), 7)
             self.assertIn('With tolerances', read_viewer.summary_axis.tables[0][0, 2].get_text().get_text())
             plt.close(read_viewer.figure)
 

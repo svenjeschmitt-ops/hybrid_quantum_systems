@@ -128,6 +128,8 @@ class PulsePreview:
         self.draw()
         if self.controls['source'] == 'simulation':
             self.status.set(f"{direction.title()} controls from the matching simulation result.")
+        elif self.controls['fixed_timing']:
+            self.status.set(f'{direction.title()} controls use fixed pulse timing.')
         elif self.controls['settings']['CONSTANT_FIELD'] or self.controls['settings']['CONSTANT_FLUX']:
             self.status.set(f'{direction.title()} preview is nominal; run the simulation to see its searched timing.')
         else:
@@ -142,7 +144,7 @@ class PulsePreview:
 
     def set_axis_labels(self):
         """Keep labels compact enough to fit beside each short subplot."""
-        for axis, text in zip(self.axes, ('Flux\nΦ/Φ₀', 'Detuning\nMHz', 'Optical\nMHz')):
+        for axis, text in zip(self.axes, ('Flux\nΦ/Φ₀', 'Detuning\nMHz', 'Rabi\nMHz')):
             axis.set_ylabel(text, fontsize=8, rotation=0, ha='right', va='center', labelpad=5)
         self.voltage_axis.set_ylabel('Voltage\nV', fontsize=8, rotation=0, ha='left', va='center', labelpad=5)
         self.voltage_axis.yaxis.set_label_position('right')
@@ -176,6 +178,8 @@ class PulsePreview:
         self.axes[1].legend(loc='upper right', ncol=2, fontsize=7)
         self.axes[2].plot(times, data['optical0'], label='h0 ↔ r0', color='tab:green')
         self.axes[2].plot(times, data['optical1'], '--', label='h1 ↔ r1', color='tab:purple')
+        if data['direction'] == 'write' and data['settings']['OMEGA_EF']:
+            self.axes[2].plot(times, data['transmon_ef'], '-.', label='e ↔ f', color='tab:red')
         self.axes[2].legend(loc='upper right', ncol=2, fontsize=7)
         self.axes[2].set_xlabel('Time (ns)', fontsize=8)
         self.cursors = []
