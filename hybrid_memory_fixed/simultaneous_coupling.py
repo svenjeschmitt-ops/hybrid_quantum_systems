@@ -188,6 +188,7 @@ def run(b, save=False, direction="write"):
     operators = (b.Pe, b.n, b.Ph0, b.Ph1, b.Pr0, b.Pr1, b.Plost, b.Pwrong)
     names = ('transmon_excited', 'cavity_photons', 'h0', 'h1', 'r0', 'r1', 'loss', 'wrong')
     pops = dict(zip(names, np.real(qt.expect(operators, states))))
+    cavity_one = b.cavity_one_population(states) if writing else None
     basis = []
     output_states = ([qt.tensor(b.g, qt.basis(b.NC, 0), atom) for atom in (b.h0, b.h1)] if writing else
                      [qt.tensor(transmon, qt.basis(b.NC, 0), b.h0) for transmon in (b.g, b.e)])
@@ -225,7 +226,7 @@ def run(b, save=False, direction="write"):
             np.asarray([pops[name] for name in names]), fidelity, fidelity[-1],
             nominal_state=states[-1], nominal_basis=[row['joint_fidelity_final'] for row in basis],
             evaluator=evaluate_errors, control_sampler=lambda grid: control_samples(b, grid, direction),
-            before_index=index)
+            before_index=index, nominal_cavity_one=cavity_one)
     summary = dict(joint_fidelity_after_mapping=float(fidelity[index]),
                    joint_fidelity_after_storage=float(fidelity[-1]), phase_correction_applied=False,
                    **{k: v for k, v in info.items() if k != 'stages'})
@@ -281,10 +282,13 @@ def run(b, save=False, direction="write"):
     detuning_axis.set(title='Detuning from cavity', ylabel='Detuning (MHz)')
     detuning_axis.legend(fontsize=8)
     transfer = times <= info['mapping_end_us']
-    for name, label in zip(names, ('Transmon e |1>', 'Cavity photons', 'h0', 'h1',
+    plotted_populations = {**pops, 'cavity_photons': cavity_one} if writing else pops
+    cavity_label = b.CAVITY_ONE_LABEL if writing else 'Cavity photons'
+    for name, label in zip(names, ('Transmon e |1>', cavity_label, 'h0', 'h1',
                                   'r0', 'r1', 'Loss', 'Unwanted Rydberg total')):
-        population_axis.plot(times[transfer], pops[name][transfer], label=label)
-    population_axis.set(ylabel='Population / photon number', title='Write transfer dynamics' if writing else 'Read transfer dynamics')
+        population_axis.plot(times[transfer], plotted_populations[name][transfer], label=label)
+    population_axis.set(ylabel='Population' if writing else 'Population / photon number',
+                        title='Write transfer dynamics' if writing else 'Read transfer dynamics')
     b.plot_resolved_populations(population_axis, times, states, transfer)
     if bands:
         visible_bands = dict(bands, times=times[transfer],

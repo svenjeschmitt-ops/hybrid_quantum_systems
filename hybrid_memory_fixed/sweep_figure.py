@@ -5,7 +5,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, Slider
 from parameter_sweep import export_summary
-from population_labels import resolved_population_labels, population_legend
+from population_labels import CAVITY_ONE_LABEL, resolved_population_labels, population_legend
 
 
 class SweepFigure:
@@ -95,7 +95,9 @@ class SweepFigure:
         self.detuning_axis.axhline(0, color='gray', alpha=.5, linewidth=.7)
         self.detuning_axis.set(title='Detuning from cavity', ylabel='Detuning (MHz)')
         self.detuning_axis.legend(fontsize=8)
-        for key, label in (('transmon_e', 'Transmon e |1>'), ('cavity_mean_photons', 'Cavity photons'),
+        show_cavity_one = self.direction == 'write' and 'cavity_level_1' in dynamics['series']
+        cavity_curve = ('cavity_level_1', CAVITY_ONE_LABEL) if show_cavity_one else ('cavity_mean_photons', 'Cavity photons')
+        for key, label in (('transmon_e', 'Transmon e |1>'), cavity_curve,
                            ('atom_h0', 'h0'), ('atom_h1', 'h1'), ('atom_r0', 'r0'),
                            ('atom_r1', 'r1'), ('atom_loss', 'Loss'), ('atom_wrong_rydberg', 'Unwanted Rydberg total')):
             self.population_axis.plot(dynamics['time_us'], dynamics['series'][key], label=label)
@@ -106,7 +108,7 @@ class SweepFigure:
             self.population_axis.plot(dynamics['time_us'], dynamics['series']['transmon_leakage'],
                                       '--', label='Transmon higher levels')
         self.population_axis.set(title=('Write' if self.direction=='write' else 'Read')+' transfer dynamics',
-                                 ylabel='Population / photon number')
+                                 ylabel='Population' if show_cavity_one else 'Population / photon number')
         for ax in (self.control_axis, self.detuning_axis, self.population_axis):
             ax.set(xlabel='Time (us)' if self.direction=='write' else 'Retrieval time (us)',
                    xlim=(x[0], x[-1]))
@@ -127,6 +129,9 @@ class SweepFigure:
                 'atom_detuning': np.asarray(values['atom_detuning_'+side]),
                 'populations': np.asarray([values[name+'_'+side] for name in tolerance_bands.POPULATION_NAMES]),
             } for side in ('low', 'high')}
+            if all('cavity_level_1_'+side in values for side in bounds):
+                for side, bound in bounds.items():
+                    bound['cavity_level_1'] = np.asarray(values['cavity_level_1_'+side])
             # Viewer population order is the same in both transfer directions.
             tolerance_bands.draw({'times': np.asarray(tolerance_trace['time_us']), **bounds},
                                  self.control_axis, self.detuning_axis, self.population_axis)

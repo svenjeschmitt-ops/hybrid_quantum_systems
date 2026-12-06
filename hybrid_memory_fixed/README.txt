@@ -1,15 +1,33 @@
-Fixed simulation basis
-======================
-The simulation uses a fixed two-state transmon (g,e), two cavity states
-(zero and one photon), and six atomic states: h0, h1, r0, r1, loss, and one unwanted
-Rydberg state. Higher transmon levels and further atomic leakage channels are
-not represented; their effects cannot be assessed with this model. The cavity
-cannot hold two photons. The solver step remains adjustable for convergence.
+Simulation basis
+================
+The simulation uses an anharmonic three-level transmon (g, e, f), one harmonic
+cavity mode, and six atomic states (h0, h1, r0, r1, loss, and one unwanted
+Rydberg state). The e-f frequency is approximately the flux-dependent g-e
+frequency minus EC (E_C/h in MHz). The oscillator ladder gives the f-to-e
+matrix element a factor of sqrt(2) in cavity exchange and relaxation.
 
-Older settings with NC=2, NT=2 and an empty RYDBERG_MANIFOLD remain accepted.
-Settings requesting more cavity states, transmon levels or atomic states are rejected to
-avoid silently changing their physical model; remove those entries to use the
-fixed basis. Previous expanded-basis results are not directly comparable.
+The cavity includes |0>, |1>, and |2> by default. Click Change next to Cavity
+Fock levels to set the number of states including vacuum, or set NC in a JSON
+config. Cavity frequency (FC) sets every adjacent Fock transition. An explicit
+NC=2 reproduces the zero/one-photon cutoff. The transfer plots show
+the individual |2> and higher populations. Numerical reports give all Fock
+populations and, for NC above 2, their multiphoton sum P(n >= 2).
+Report peaks are maxima over the sampled times. The cavity has no direct drive.
+With the e-f drive off, the model's SWAP and optical mapping terms conserve
+logical excitation number, and relaxation only removes excitations. Logical
+inputs therefore stay in the zero- and one-excitation sectors.
+
+In Cavity & transmon, set the write preparation e ↔ f Rabi frequency (OMEGA_EF
+in JSON, in MHz) to enable the selective microwave drive. Its sin-squared
+envelope lasts as long as the first optical preparation pulse, 1/OMEGA us.
+Its carrier is resonant at nominal PHI_PARK, or PHI_SWAP with CONSTANT_FLUX.
+For a nominal pi pulse, set OMEGA_EF equal to OMEGA (100 MHz by default).
+To see the excitation from an initially excited transmon, set INPUT_THETA
+to 180 degrees and run Transmon to atom. The transfer plots and reports show
+the f population as leakage from the logical g/e subspace.
+
+OMEGA_EF defaults to zero. Legacy NT=2 or NT=3 settings with an empty
+RYDBERG_MANIFOLD load into the transmon and atomic basis described above.
 
 Previous workflow notes and original six-state calibration follow.
 ----------------------------------------------------------------
@@ -455,6 +473,22 @@ constant-control timing. Once a matching write or read report is produced, the
 preview displays that run's actual control traces, pulse times and idealized
 coupling-switch marker. For Both transfer directions it selects the direction
 of the most recently produced plot; use the selector to inspect the other.
+With constant electric field and pulsed flux, enable Start readout flux pulse
+immediately after optical preparation to bypass the readout timing search.
+The configured operation gap still applies between the flux pulse and cleanup.
+Enable Start write optical mapping immediately after flux pulse to bypass the
+write timing search and apply the final optical pulses as the flux pulse ends.
+With that option off, enter a fixed Write mapping wait after flux pulse or use
+auto for the sampled mapping-time search.
+With constant flux and a pulsed electric field, the Cavity & transmon tab
+offers the equivalent controls. Start the readout electric-field pulse
+immediately after optical preparation to use a fixed readout schedule.
+The operation gap still applies between the field pulse and readout cleanup.
+Start write optical mapping immediately after the electric-field pulse, or
+enter a fixed Write mapping wait in ns with that option off. Both fixed
+write schedules start the field pulse at the end of preparation. Use auto
+with the write checkbox off for sampled write timing. Manual coupling
+switch times are applied independently of the fixed pulse schedule.
 Changing settings returns the preview to nominal until a matching run exists.
 In Manual coupling mode the preview also marks the entered switch time in red;
 the remaining nominal pulse timings are finalized by the simulation.
@@ -585,7 +619,11 @@ run; check status and completed count against total_points before use.
 Sweep figures use the ordinary transfer layout, including controls, detunings,
 populations, summary table and 3D basis outputs. An in-figure slider and
 Previous/Next buttons select the precomputed sweep point and update every
-panel together. Each direction has its own figure. Also save plots/data adds
+panel together. Each direction has its own figure. Click Export summary in
+either figure to save parameter_sweep_summary.json in the run folder. It
+includes the summary table, numerical metrics, configured tolerance results
+and 3D basis probabilities for every completed point and direction. The
+figure shows the saved path. Also save plots/data adds
 a PNG of the initial point for each direction; use the figure toolbar to save
 other selected points. Per-point files include the full figure report. Panel output is saved under
 output/assistant_runs; CLI output defaults to output/sweep_runs.
@@ -704,3 +742,62 @@ and simultaneous modes; held-constant flux or voltage bypasses its pulse shape.
 The solver may reduce its maximum step to resolve narrow peaks or noise samples.
 Compare further solver-step reductions for quantitative convergence.
 
+
+Control studies
+===============
+
+Run from the repository root with the same Python environment as backend.py.
+Pass --config settings.json to use saved device and pulse settings.
+
+  python hybrid_memory_fixed/backend.py --control-study ratio --ratios 0.5 1 2 --save
+  python hybrid_memory_fixed/backend.py --control-study optimize --optimization-budget 24 --save
+  python hybrid_memory_fixed/backend.py --control-study speed --duration-scales 0.75 1 1.25 --save
+  python hybrid_memory_fixed/backend.py --control-study regime --ratios 0.5 1 2 --atomic-couplings 5 10 20 --save
+
+Ratio and optimize use the configured protocol by default. Speed and regime
+compare pulsed flux and field, constant flux, constant field, and both controls
+constant, all with always-on coupling. Use --protocols to choose modes. The
+choices are configured, pulsed, constant-flux, constant-field, constant-both,
+switched-flux, switched-field, switched-both, and simultaneous. The switched
+modes use the configured manual switch times. Simultaneous tunes both pulsed
+controls to bare resonance and requires both transitions to reach the cavity
+frequency. Constant modes use the entered flux or voltage and existing timing
+rules, including fixed or immediate timing options.
+
+The sweep holds g_AC/(2*pi) at its configured strength unless --atomic-couplings
+is supplied in MHz. The regime default samples half, equal and twice that
+strength. At each point the backend uses explicit couplings with
+g_TC = ratio * g_AC so the hardware point stays fixed while pulse controls vary.
+Duration scales multiply the configured exchange pulse scales. Constant
+controls have no pulse envelope to stretch, and their existing timing rules
+can yield the same duration at several scales.
+
+Joint optimization uses bounded local trials of the active flux and voltage
+peaks, their widths, write/read center delays when both are pulsed, optical
+Rabi frequencies and the inter-operation gap. The simultaneous protocol
+varies the common exchange duration, optical Rabi frequencies and gap.
+Entered constant control values, pulse shape definitions, manual switch
+times, storage, and the dissipation model are retained. Each valid trial
+uses the noisy backend, and the configured pulse schedule is included as the
+baseline. The search maximizes the lower of the write and read six-state means,
+breaking exact score ties by the shorter total transfer time. The returned
+settings can be loaded directly for a standard run. For a simultaneous
+optimization, load the settings with --simultaneous --simultaneous-direction both.
+Add --optimization-budget N to a ratio, speed, or regime study to optimize each
+point with the same local evaluation budget.
+
+Fidelities are uncorrected, unconditional joint overlaps. Write is scored after
+storage, and independent read is scored after retrieval from a separately
+prepared atomic input that experienced the same hold. The speed figure sums
+the two active transfer windows and excludes storage. Its Pareto frontier
+compares the sampled points, including valid pulse trials when optimization is
+enabled. The regime diagram ranks the best sampled score per protocol at each
+hardware point and reports tied winners within 0.000001 fidelity. Its cells
+represent sampled settings. Dissipation is included at nominal controls.
+Tolerance bounds stay in the settings for separate tolerance studies.
+
+Reports include individual cardinal fidelities, transfer times, the chosen
+settings, and optimization trials where applicable. JSON and CSV go to a
+unique folder under output/control_studies by default. Use --assistant-output
+DIR for a specific destination, --save for PNG export, and --no-show to run
+without plot windows. The optimization also exports loadable settings JSON.

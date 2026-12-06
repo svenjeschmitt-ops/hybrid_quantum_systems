@@ -39,8 +39,10 @@ transfer directions. Null/auto retains historical sequential ordering. It does n
 change pulse widths, peaks, resonance, optical carrier phases, or quantum phase.
 The panel uses this timing control instead of the simultaneous-resonance checkbox.
 Zero delay alone does not imply resonance or matched pulse widths.
-The model has three transmon levels (g,e,f), two cavity states (0 and 1 photon), and six
-atomic states h0,h1,r0,r1,loss,wrong. The f level is leakage from the logical g/e space.
+The model has three transmon levels (g,e,f), one harmonic cavity mode truncated to
+NC Fock levels (vacuum through NC-1, default NC=3), and six atomic states
+h0,h1,r0,r1,loss,wrong. The f level is leakage from the logical g/e space.
+FC is the common frequency of all adjacent transitions of the cavity mode.
 OMEGA_EF is the peak write-preparation e/f Rabi frequency in MHz. Zero disables the pulse.
 Its carrier is the nominal preparation transmon frequency minus EC; its envelope lasts 1/OMEGA us.
 Both TC and AC couplings remain on at all times.

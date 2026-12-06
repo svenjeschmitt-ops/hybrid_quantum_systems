@@ -2,6 +2,7 @@
 import numpy as np
 import simulation_progress as progress
 
+from population_labels import CAVITY_ONE_LABEL
 from simulation_output import trace
 from tolerance_scan import AXES, fixed_offsets, scenarios
 
@@ -43,7 +44,7 @@ def final_metrics(b, state, mode, fidelity, before_fidelity, basis):
 def compute(b, config, mode, alpha, beta, times, nominal_pops,
             nominal_fidelity, nominal_final, source='hyperfine',
             nominal_state=None, nominal_basis=None, evaluator=None,
-            control_sampler=None, before_index=-1):
+            control_sampler=None, before_index=-1, nominal_cavity_one=None):
     """Reuse nominal data; evolve selected and logical inputs at each error point.
 
     Min/max at each time may come from different offset combinations. These
@@ -58,6 +59,8 @@ def compute(b, config, mode, alpha, beta, times, nominal_pops,
     sample_controls = (lambda: control_sampler(times)) if control_sampler else (lambda: controls(b, times, mode, source))
     values = dict(populations=np.asarray(nominal_pops), fidelity=np.asarray(nominal_fidelity),
                   **sample_controls())
+    if nominal_cavity_one is not None:
+        values["cavity_level_1"] = np.asarray(nominal_cavity_one)
     low = {key: np.array(value, copy=True) for key, value in values.items()}
     high = {key: np.array(value, copy=True) for key, value in values.items()}
     endpoints = [dict(offsets=points[0], final_fidelity=float(nominal_final),
@@ -92,6 +95,8 @@ def compute(b, config, mode, alpha, beta, times, nominal_pops,
             metrics = final_metrics(b, final_state, mode, final, fidelity[before_index], basis)
             sample = dict(populations=np.real([b.qt.expect(op, states) for op in ops]),
                           fidelity=fidelity, **sample_controls())
+            if nominal_cavity_one is not None:
+                sample["cavity_level_1"] = b.cavity_one_population(states)
         for key, value in sample.items():
             low[key] = np.minimum(low[key], value)
             high[key] = np.maximum(high[key], value)
@@ -151,8 +156,13 @@ def draw(bands, flux_axis, detuning_axis, population_axis, read=False):
     for line, index in zip(population_axis.lines[:8], order):
         if index == 7:  # Unwanted total is omitted; individual levels are shown.
             continue
-        population_axis.fill_between(ts, low['populations'][index], high['populations'][index],
-                                     color=line.get_color(), alpha=.18)
+        if line.get_label() == CAVITY_ONE_LABEL:
+            if 'cavity_level_1' not in low or 'cavity_level_1' not in high:
+                continue  # Older reports only have bounds for the mean photon number.
+            lower, upper = low['cavity_level_1'], high['cavity_level_1']
+        else:
+            lower, upper = low['populations'][index], high['populations'][index]
+        population_axis.fill_between(ts, lower, upper, color=line.get_color(), alpha=.18)
     population_axis.set_title(population_axis.get_title() + ' — nominal lines, sampled tolerance bands')
 
 

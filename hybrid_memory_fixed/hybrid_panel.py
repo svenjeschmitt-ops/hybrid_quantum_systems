@@ -34,7 +34,7 @@ def configure_tk_libraries():
 configure_tk_libraries()
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkinter.scrolledtext import ScrolledText
 from hybrid_settings import FIELDS, DEFAULTS, PULSE_DELAY_KEYS, validate, derived, resonant_flux
 from parameter_sweep import SWEEP_FIELDS, sweep_configs
@@ -69,6 +69,7 @@ PARAMETER_SYMBOLS = {
     "SIM_HOLD_SCALE": r"s_{\mathrm{sim}}",
     "SIM_RAMP": r"T_{\mathrm{ramp,sim}}",
     "FC": r"f_c",
+    "NC": r"N_C",
     "PHI_SWAP": r"\phi_{\mathrm{swap}}",
     "V_SWAP": r"V_{\mathrm{swap}}",
     "EC": r"\epsilon_C=E_C/h",
@@ -131,6 +132,7 @@ PARAMETER_CAPTIONS = {
     "DIPOLE_ALIGNMENT": "Dipole-field alignment",
     "OMEGA": "h0 ↔ r0 peak effective optical Rabi frequency",
     "OMEGA_1": "h1 ↔ r1 peak effective optical Rabi frequency",
+    "OMEGA_EF": "Write preparation transmon |1⟩ ↔ |2⟩ peak Rabi frequency",
 }
 
 
@@ -168,7 +170,7 @@ SECTION_EQUATIONS = {
             r"$H_T(t)/\hbar=\Delta_T(t)\hat n_T-2\pi\epsilon_C |f\rangle\langle f|$",
             r"$f_{ef}(\phi)=f_T(\phi)-\epsilon_C$",
         ),
-        'Energies divided by h are in MHz. n̂_T counts excitations in the g, e and f ladder. The write preparation pulse drives e ↔ f at the nominal parking flux. With constant flux, the entered peak flux sets both the carrier and the transmon frequency throughout. Set the peak Rabi frequency to zero to disable the drive. For a nominal π pulse, match the h0 ↔ r0 peak Rabi frequency.',
+        'Energies divided by h are in MHz. n̂_T counts excitations in the transmon ladder. The write preparation pulse drives the |1⟩ ↔ |2⟩ transition at the nominal parking flux. With constant flux, the entered peak flux sets both the carrier and the transmon frequency throughout. Set the peak Rabi frequency to zero to disable the drive. For a nominal π pulse, match the h0 ↔ r0 peak Rabi frequency.',
     ),
     "Coupling parameters": (
         (
@@ -232,9 +234,9 @@ SECTION_EQUATIONS = {
         (
             r"$\mathcal{H}=H/\hbar,\quad \dot\rho=-i[\mathcal{H},\rho]+\sum_k\left(L_k\rho L_k^\dagger-\frac{1}{2}\{L_k^\dagger L_k,\rho\}\right)$",
             r"$i\,\frac{d|\psi\rangle}{dt}=\mathcal{H}|\psi\rangle\quad\mathrm{(noiseless)},\qquad \Delta t_{\mathrm{internal}}\leq\Delta t_{\max}=\mathrm{MAX\_STEP}$",
-            r"$D=3\times2\times6=36$",
+            r"$D=3\times N_C\times6$",
         ),
-        "The transmon has three states (g, e, f), the cavity has zero or one photon, and the atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
+        "The transmon has three states (g, e, f). The single harmonic cavity mode includes photon numbers 0 through NC−1 (NC = 3 by default). The atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
         "The Hamiltonian ℋ is in rad/μs. Collapse rates are in 1/μs. Compare solver steps when checking numerical convergence.",
     ),
 }
@@ -376,6 +378,10 @@ class ParameterPanel:
                 if key == "PULSE_SHAPES":
                     from pulse_shape_editor import PulseShapeEditor
                     entry = ttk.Button(frame, text="Edit pulse shapes…", command=lambda v=value: PulseShapeEditor(root, v))
+                elif key == "NC":
+                    entry = ttk.Frame(frame)
+                    ttk.Label(entry, textvariable=value).pack(side="left", padx=(0, 12))
+                    ttk.Button(entry, text="Change…", command=self.change_cavity_levels).pack(side="left")
                 elif rule == "coupling_mode":
                     entry = ttk.Checkbutton(frame, variable=value, onvalue='always_on', offvalue='manual')
                 else:
@@ -917,7 +923,7 @@ class ParameterPanel:
             return
         detuning=d['transmon_swap_detuning_MHz']
         condition="resonant" if abs(detuning)<1e-8 else "detuned"
-        drive_info = (f"Write e ↔ f carrier: {d['transmon_ef_drive_frequency_MHz']:.6g} MHz, "
+        drive_info = (f"Write transmon |1⟩ ↔ |2⟩ carrier: {d['transmon_ef_drive_frequency_MHz']:.6g} MHz, "
                       f"pulse duration: {1000*d['optical_pi_pulse_us']:.6g} ns.")
         self.transmon_tuning.set(
             f"Transmon {d['transmon_interaction_frequency_MHz']:.6g} MHz; cavity {config['FC']:.6g} MHz.\n"
@@ -943,6 +949,16 @@ class ParameterPanel:
             f"AC {d['atom_pulse_duration_us']:.5g} us.\n"
             f"Voltage minus flux peak delay: write {d['write_pulse_delay_ns']:+.5g} ns; "
             f"read {d['read_pulse_delay_ns']:+.5g} ns.")
+
+    def change_cavity_levels(self):
+        value = self.entries["NC"]
+        count = simpledialog.askinteger(
+            "Cavity Fock levels",
+            "Enter the total number of Fock levels, including vacuum.",
+            parent=self.root, initialvalue=int(value.get()), minvalue=2,
+        )
+        if count is not None:
+            value.set(str(count))
 
     def config(self):
         return validate({key:value.get() for key,value in self.entries.items()})
@@ -972,6 +988,8 @@ class ParameterPanel:
             if old_automatic:
                 self.status.set("Old automatic coupling changed to manual; review both coupling start times.")
                 messagebox.showinfo("Review coupling times", "This file used automatic coupling timing, which has been replaced by manual timing. Review the write and read start times before running.")
+            elif saved.get("CAVITY_TRANSITIONS_MHZ"):
+                self.status.set("Settings loaded. All cavity transitions now use Cavity frequency.")
             else:
                 self.status.set("Settings loaded.")
         except Exception as exc:

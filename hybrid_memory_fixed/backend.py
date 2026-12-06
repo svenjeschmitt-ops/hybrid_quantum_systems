@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 import json
+from tempfile import mkdtemp
 if __name__ == "__main__":
     from panel_lifetime import watch_panel_parent
     watch_panel_parent()
@@ -20,12 +21,14 @@ import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch
+from matplotlib.widgets import Button
+from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 import qutip as qt
 from pathlib import Path
 from simulation_output import trace, write_report
 import tolerance_bands
 from parked_solver import ParkedSolver
-from population_labels import resolved_population_labels, population_legend
+from population_labels import CAVITY_ONE_LABEL, resolved_population_labels, population_legend
 import simulation_progress as progress
 import simulation_stop as stopping
 from dissipation import collapse_operators, snapshot
@@ -199,9 +202,9 @@ def electrode_voltage(t):
 def electric_field(t):
     return electrode_voltage(t) / GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"]
 
-# Hilbert space: three-state transmon, zero/one-photon cavity, six-state atom.
+# Hilbert space: three-state transmon, one truncated harmonic mode, six-state atom.
 # Basis: h0, h1, r0, r1, loss, wrong-Rydberg.
-NC = 2
+NC = _SETTINGS["NC"]
 NT = 3
 EXTRA_LEVELS = []
 NA = 6
@@ -222,6 +225,11 @@ H_anharm = -TWOPI * EC * Ptransmon_leakage
 a = qt.tensor(IT, qt.destroy(NC), IA)
 Pe = qt.tensor(e.proj(), IC, IA)
 n = a.dag() * a
+_CAVITY_POPULATIONS = {f"cavity_level_{j}": qt.tensor(IT, qt.basis(NC, j).proj(), IA)
+                       for j in range(NC)}
+if NC > 2:
+    _CAVITY_POPULATIONS["cavity_multiphoton_population"] = sum(
+        _CAVITY_POPULATIONS[f"cavity_level_{j}"] for j in range(2, NC))
 Ph0, Ph1, Pr0, Pr1, Plost = [A(s, s) for s in (h0, h1, r0, r1, lost)]
 Pwrong_base = A(wrong, wrong)
 Pextra = 0 * Pwrong_base
@@ -268,16 +276,22 @@ def extra_atomic_terms(field):
 
 
 def multilevel_metrics(states):
-    """Unconditional leakage; Rydberg occupation during mapping is not logical leakage."""
+    """Unconditional populations of resolved levels and leakage subspaces."""
     if isinstance(states, qt.Qobj):
         states = [states]
     ops = {"transmon_leakage": Ptransmon_leakage,
            "atom_unwanted_population": Pwrong,
            "atom_neighbor_wrong": Pwrong_base,
            **{f"transmon_level_{j}": qt.tensor(qt.basis(NT, j).proj(), IC, IA)
-              for j in range(NT)}}
+              for j in range(NT)},
+           **_CAVITY_POPULATIONS}
     return {name: np.real(qt.expect(op, states)) for name, op in ops.items()}
 
+
+
+def cavity_one_population(states):
+    """Return the probability of exactly one cavity photon."""
+    return np.real(qt.expect(_CAVITY_POPULATIONS["cavity_level_1"], states))
 
 
 def plot_resolved_populations(axis, times, states, selection=None):
@@ -658,6 +672,45 @@ def results_table(ax, headers, rows, widths=None, bbox=(0, 0.20, 1, 0.58), fonts
     return table
 
 
+def publish_transfer_report(fig, export_cell, direction, **report):
+    """Publish the assistant report and wire the figure's on-demand export."""
+    if _ASSISTANT_OUTPUT:
+        write_report(_ASSISTANT_OUTPUT, direction, **report)
+    if export_cell is None:
+        return
+
+    footer = fig.add_subplot(export_cell)
+    footer.set_axis_off()
+    button_axis = inset_axes(footer, width="15%", height=.22, loc="center left", borderpad=0)
+    button_axis.set_in_layout(False)
+    button = Button(button_axis, "Export data")
+    button.label.set_fontsize(9)
+    status = footer.text(.18, .5, "", transform=footer.transAxes,
+                         va="center", fontsize=8, wrap=True)
+    status.set_in_layout(False)
+    export_folder = None
+
+    def export(_event):
+        nonlocal export_folder
+        root = Path(__file__).resolve().parent.parent
+        try:
+            if export_folder is None:
+                destination = root / "output" / "transfer_exports"
+                destination.mkdir(parents=True, exist_ok=True)
+                export_folder = mkdtemp(prefix="run-", dir=destination)
+            path = write_report(export_folder, direction, **report, announce=False)
+        except (OSError, ValueError, TypeError) as exc:
+            status.set_text(f"Could not export data: {exc}")
+        else:
+            status.set_text(f"Saved data to {path.relative_to(root)}")
+            print(f"Exported data to {path}", flush=True)
+        fig.canvas.draw_idle()
+
+    button.on_clicked(export)
+    # Matplotlib requires a live widget reference for its mouse callbacks.
+    fig._data_export_button = button
+
+
 def sampled_cavity_peak(times, photons, start, end):
     """Maximum sampled cavity population before the final mapping pulse."""
     times, photons = np.asarray(times), np.asarray(photons)
@@ -825,7 +878,8 @@ def main(check=False, save=False):
     print(f"Peak wrong-state population (sampled): {pops[7].max():.6e}")
     print(f"Final wrong-state population: {pops[7, -1]:.6e}")
     print(f"Model dimensions: transmon={NT}, cavity={NC}, atom={NA}")
-    print(f"Leakage diagnostics: {multilevel_summary(states)}")
+    multilevel_dynamics = multilevel_summary(states)
+    print(f"Leakage diagnostics: {multilevel_dynamics}")
     print(f"Mapping joint transfer fidelity: {fidelity[mapping_index]:.6f}")
     print(f"Final joint transfer fidelity: {fidelity[-1]:.6f}")
     print(f"Final 2|rho_h0,h1|: {coherence[-1]:.6f}")
@@ -850,14 +904,16 @@ def main(check=False, save=False):
     held_fidelity = float(np.real(qt.expect(atomic_storage_effect(transfer_target), held_state)))
     with progress.scope(work["storage"], work["basis"], "Write logical inputs"):
         labels, probabilities, input_fidelities = basis_probabilities("write", storage=True)
+    cavity_one = cavity_one_population(states)
     with progress.scope(work["basis"], .95, "Write tolerance scenarios"):
         bands = tolerance_bands.compute(sys.modules[__name__], _SETTINGS, "write", alpha, beta,
                                         ts, pops, fidelity, held_fidelity,
-                                        nominal_state=held_state, nominal_basis=input_fidelities)
+                                        nominal_state=held_state, nominal_basis=input_fidelities,
+                                        nominal_cavity_one=cavity_one)
     progress.update(.95, "Building write figure")
     summary_row = 2
     fig = plt.figure(figsize=(12, 10), layout="constrained")
-    grid = fig.add_gridspec(summary_row + 1, 2)
+    grid = fig.add_gridspec(4, 2, height_ratios=(1, 1, 1, .13))
     control_axis = fig.add_subplot(grid[0, 0])
     voltage_axis = control_axis.twinx()
     detuning_axis = fig.add_subplot(grid[0, 1])
@@ -892,10 +948,11 @@ def main(check=False, save=False):
     detuning_axis.set(title="Detuning from cavity", ylabel="Detuning (MHz)")
     detuning_axis.legend(fontsize=8)
     transfer = ts <= MAP[1]
-    for line, label in zip(pops, ("Transmon e |1>", "Cavity photons", "h0", "h1",
-                                  "r0", "r1", "Loss", "Unwanted Rydberg total")):
+    plotted_populations = (pops[0], cavity_one, *pops[2:])
+    for line, label in zip(plotted_populations, ("Transmon e |1>", CAVITY_ONE_LABEL, "h0", "h1",
+                                                "r0", "r1", "Loss", "Unwanted Rydberg total")):
         population_axis.plot(ts[transfer], line[transfer], label=label)
-    population_axis.set(ylabel="Population / photon number", title="Write transfer dynamics")
+    population_axis.set(ylabel="Population", title="Write transfer dynamics")
     plot_resolved_populations(population_axis, ts, states, transfer)
     held_coherence = 2 * abs(held_state.ptrace(2)[0, 1])
     held_pops = np.real([qt.expect(op, held_state)
@@ -933,6 +990,10 @@ def main(check=False, save=False):
     elif timing_search and _SETTINGS["CONSTANT_FIELD"]:
         summary_rows[4] = ["Constant electric field (V/cm)", f"{E_SWAP:.6g}"]
     summary_rows = tolerance_bands.table_rows(summary_rows, bands, "write")
+    if NC > 2:
+        peak = multilevel_dynamics["cavity_multiphoton_population"]["peak_sampled"]
+        summary_rows.append(["Selected input: peak sampled cavity P(n ≥ 2)",
+                             f"{peak:.3e}", *(["—"] if bands else [])])
     if write_gate:
         suffix = ["—"] if bands else []
         rows = [[f"Idealized atom coupling switch ({write_gate['mode']})", f"{write_gate['time_us']*1000:.2f} ns", *suffix]]
@@ -1019,41 +1080,40 @@ def main(check=False, save=False):
                  + ("\n" + "; ".join(title_detail) if title_detail else "")
                  + (" — shaded sampled tolerance ranges" if bands else ""))
     fig.canvas.manager.set_window_title("Transmon to atom")
-    if _ASSISTANT_OUTPUT:
-        names = ("transmon_e", "cavity_mean_photons", "atom_h0", "atom_h1",
-                 "atom_r0", "atom_r1", "atom_loss", "atom_wrong_rydberg")
-        write_report(_ASSISTANT_OUTPUT, "write", _SETTINGS,
-            metadata={"noise_enabled": True, "input_theta_degrees": float(np.rad2deg(theta)),
-                      "input_phi_degrees": float(np.rad2deg(phi)), "phase_correction_applied": False,
-                      "stages_us": dict(preparation=PREP, transmon_cavity=TC, atom_cavity=AC, mapping=MAP),
-                      "pulse_delay_ns": 1000*(sum(AC)-sum(TC))/2,
-                      "storage_duration_us": STORAGE,
-                      "time_origin": "Beginning of writing; dynamics end before the storage hold.",
-                      "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless; cavity is mean photon number",
-                      "fidelity_definition": "Unconditional joint target overlap; no phase correction; no postselection.",
-                      "basis_evaluation": "After writing AND storage; inputs are original transmon g/e/+"},
-            summary={"tolerance_ranges": bands["summary"] if bands else None,
-                     "constant_flux_timing_search": timing_search,
-                     "constant_control_timing_search": timing_search,
-                     "selected_input_cavity_peak": cavity_peak,
-                     "idealized_coupling_switch": write_gate,
-                     "displayed_metrics": summary_rows, "selected_fidelity_before_storage": float(fidelity[-1]),
-                     "selected_fidelity_after_storage": held_fidelity,
-                     "selected_coherence_after_storage": float(held_coherence),
-                     "multilevel_dynamics": multilevel_summary(states),
-                     "multilevel_after_storage": multilevel_summary(held_state),
-                     "populations_after_storage": dict(zip(names, held_pops))},
-            traces={**tolerance_bands.report_traces(bands),
-                    "selected_input_dynamics": trace(ts, joint_fidelity=fidelity,
-                        atomic_coherence_2abs_rho_h0_h1=coherence, **multilevel_metrics(states), **dict(zip(names, pops))),
-                    "controls": trace(x, flux_Phi_over_Phi0=[flux(t) for t in x],
-                        electrode_voltage_V=[electrode_voltage(t) for t in x],
-                        transmon_ef_rabi_MHz=transmon_drive_envelope(x),
-                        atom_coupling_enabled=[float(_WRITE_GATE_TIME is None or t >= _WRITE_GATE_TIME) for t in x],
-                        transmon_detuning_MHz=[delta_t(t)/TWOPI for t in x],
-                        atom_detuning_MHz=[(delta_r1(t)-delta_r0(t))/TWOPI for t in x])},
-            basis={"input_labels": labels, "joint_output_labels": ["g,0,h0", "g,0,h1", "wrong_rydberg", "remaining_other"],
-                   "probabilities": probabilities, "joint_fidelities": input_fidelities})
+    names = ("transmon_e", "cavity_mean_photons", "atom_h0", "atom_h1",
+             "atom_r0", "atom_r1", "atom_loss", "atom_wrong_rydberg")
+    publish_transfer_report(fig, grid[3, :], "write", settings=_SETTINGS,
+        metadata={"noise_enabled": True, "input_theta_degrees": float(np.rad2deg(theta)),
+                  "input_phi_degrees": float(np.rad2deg(phi)), "phase_correction_applied": False,
+                  "stages_us": dict(preparation=PREP, transmon_cavity=TC, atom_cavity=AC, mapping=MAP),
+                  "pulse_delay_ns": 1000*(sum(AC)-sum(TC))/2,
+                  "storage_duration_us": STORAGE,
+                  "time_origin": "Beginning of writing; dynamics end before the storage hold.",
+                  "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless",
+                  "fidelity_definition": "Unconditional joint target overlap; no phase correction; no postselection.",
+                  "basis_evaluation": "After writing AND storage; inputs are original transmon g/e/+"},
+        summary={"tolerance_ranges": bands["summary"] if bands else None,
+                 "constant_flux_timing_search": timing_search,
+                 "constant_control_timing_search": timing_search,
+                 "selected_input_cavity_peak": cavity_peak,
+                 "idealized_coupling_switch": write_gate,
+                 "displayed_metrics": summary_rows, "selected_fidelity_before_storage": float(fidelity[-1]),
+                 "selected_fidelity_after_storage": held_fidelity,
+                 "selected_coherence_after_storage": float(held_coherence),
+                 "multilevel_dynamics": multilevel_dynamics,
+                 "multilevel_after_storage": multilevel_summary(held_state),
+                 "populations_after_storage": dict(zip(names, held_pops))},
+        traces={**tolerance_bands.report_traces(bands),
+                "selected_input_dynamics": trace(ts, joint_fidelity=fidelity,
+                    atomic_coherence_2abs_rho_h0_h1=coherence, **multilevel_metrics(states), **dict(zip(names, pops))),
+                "controls": trace(x, flux_Phi_over_Phi0=[flux(t) for t in x],
+                    electrode_voltage_V=[electrode_voltage(t) for t in x],
+                    transmon_ef_rabi_MHz=transmon_drive_envelope(x),
+                    atom_coupling_enabled=[float(_WRITE_GATE_TIME is None or t >= _WRITE_GATE_TIME) for t in x],
+                    transmon_detuning_MHz=[delta_t(t)/TWOPI for t in x],
+                    atom_detuning_MHz=[(delta_r1(t)-delta_r0(t))/TWOPI for t in x])},
+        basis={"input_labels": labels, "joint_output_labels": ["g,0,h0", "g,0,h1", "wrong_rydberg", "remaining_other"],
+               "probabilities": probabilities, "joint_fidelities": input_fidelities})
     output = Path(__file__).with_name("hybrid_controls.png")
     if save:
         fig.savefig(output, dpi=170)
@@ -1708,6 +1768,8 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
         initial = stored_retrieval_initial(alpha, beta, source)
     ts, states, stages, flux_read, voltage_read = evolve_read(initial, source=source)
     raw, joint, coherence = read_metrics(states, target)
+    multilevel_dynamics = multilevel_summary(states)
+    write_multilevel = multilevel_summary(write_states) if roundtrip else None
 
     for state in states:
         rho = qt.ket2dm(state) if state.isket else state
@@ -1725,6 +1787,12 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
     print(f"Raw final transmon overlap: {raw[-1]:.6f}")
     print(f"Joint overlap (target transmon, cavity vacuum, atom h0): {joint[-1]:.6f}")
     print(f"Final mean cavity photons: {qt.expect(n, states[-1]).real:.6e}")
+    if NC > 2:
+        leakage = multilevel_dynamics["cavity_multiphoton_population"]
+        print(f"Readout cavity P(n ≥ 2): peak sampled {leakage['peak_sampled']:.6e}, final {leakage['final']:.6e}")
+        if write_multilevel is not None:
+            peak = write_multilevel["cavity_multiphoton_population"]["peak_sampled"]
+            print(f"Write and storage cavity P(n ≥ 2): peak sampled {peak:.6e}")
     print(f"Final atomic h0 population: {qt.expect(Ph0, states[-1]).real:.6f}")
     print("Density-matrix checks passed.")
 
@@ -1764,7 +1832,8 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
     progress.update(.95, "Building read figure")
     summary_row = 2
     fig = plt.figure(figsize=(12, 10), layout="constrained")
-    grid = fig.add_gridspec(summary_row + 1, 2)
+    grid = (fig.add_gridspec(summary_row + 1, 2) if roundtrip
+            else fig.add_gridspec(4, 2, height_ratios=(1, 1, 1, .13)))
     flux_axis = fig.add_subplot(grid[0, 0])
     voltage_axis = flux_axis.twinx()
     detuning_axis = fig.add_subplot(grid[0, 1])
@@ -1820,6 +1889,10 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
         if _SETTINGS["CONSTANT_FLUX"]:
             summary_rows[4] = ["Constant transmon flux (Φ/Φ₀)", f"{PHI_SWAP:.6g}"]
         summary_rows = tolerance_bands.table_rows(summary_rows, bands, "read")
+        if NC > 2:
+            peak = multilevel_dynamics["cavity_multiphoton_population"]["peak_sampled"]
+            summary_rows.append(["Selected input: peak sampled cavity P(n ≥ 2)",
+                                 f"{peak:.3e}", *(["—"] if bands else [])])
         if read_gate:
             suffix = ["—"] if bands else []
             rows = [[f"Idealized transmon coupling switch ({read_gate['mode']})", f"{read_gate['time_us']*1000:.2f} ns", *suffix]]
@@ -1920,19 +1993,19 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
         subtitle += "\nRed: idealized transmon coupling switch"
     fig.suptitle(title + "\n" + subtitle + (" — shaded sampled tolerance ranges" if bands else ""))
     fig.canvas.manager.set_window_title(title)
-    if _ASSISTANT_OUTPUT:
+    if _ASSISTANT_OUTPUT or not roundtrip:
         names = ("transmon_e", "cavity_mean_photons", "atom_h0", "atom_h1",
                  "atom_r0", "atom_r1", "atom_loss", "atom_wrong_rydberg")
-        output_pops = np.asarray([np.real(qt.expect(op, states))
-                                 for op in (Pe, n, Ph0, Ph1, Pr0, Pr1, Plost, Pwrong)])
-        write_report(_ASSISTANT_OUTPUT, "roundtrip" if roundtrip else "read", _SETTINGS,
+        publish_transfer_report(fig, None if roundtrip else grid[3, :],
+            "roundtrip" if roundtrip else "read", settings=_SETTINGS,
             metadata={"noise_enabled": True, "source": source, "roundtrip": roundtrip,
                       "input_theta_degrees": float(np.rad2deg(theta)), "input_phi_degrees": float(np.rad2deg(phi)),
                       "phase_correction_applied": False, "stages_us": dict(stages),
                       "pulse_delay_ns": derived(_SETTINGS)["read_pulse_delay_ns"],
                       "storage_duration_us": STORAGE,
                       "time_origin": "Retrieval begins at zero AFTER storage; initial state already includes the hold.",
-                      "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless; cavity is mean photon number",
+                      **({"write_and_storage_time_origin": "Beginning of writing."} if roundtrip else {}),
+                      "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless",
                       "fidelity_definition": "Unconditional joint target overlap; no phase correction; no postselection.",
                       "basis_evaluation": "After storage and retrieval; independent atomic inputs unless roundtrip."},
             summary={"tolerance_ranges": bands["summary"] if bands else None,
@@ -1946,11 +2019,14 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
                      "selected_joint_fidelity": float(joint[-1]), "selected_raw_transmon_overlap": float(raw[-1]),
                      "selected_transmon_coherence": float(coherence[-1]),
                      "atomic_joint_before_retrieval_if_roundtrip": atomic_joint,
-                     "multilevel_dynamics": multilevel_summary(states)},
+                     "multilevel_dynamics": multilevel_dynamics,
+                     **({"multilevel_write_and_storage": write_multilevel} if roundtrip else {})},
             traces={**tolerance_bands.report_traces(bands),
+                    **({"write_and_storage_populations": trace(write_ts, **multilevel_metrics(write_states))}
+                       if roundtrip else {}),
                     "selected_input_dynamics": trace(ts, joint_fidelity=joint,
                         raw_transmon_overlap=raw,
-                        transmon_coherence_2abs_rho_g_e=coherence, **multilevel_metrics(states), **dict(zip(names, output_pops))),
+                        transmon_coherence_2abs_rho_g_e=coherence, **multilevel_metrics(states), **dict(zip(names, nominal_pops))),
                     "controls": trace(ts, flux_Phi_over_Phi0=[flux_read(t) for t in ts],
                         electrode_voltage_V=[voltage_read(t) for t in ts],
                         transmon_coupling_enabled=[float(_READ_GATE_TIME is None or t >= _READ_GATE_TIME) for t in ts],

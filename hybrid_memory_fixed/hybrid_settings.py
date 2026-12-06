@@ -15,6 +15,7 @@ BOHR_RADIUS = 5.29177210544e-11
 # Group, key, label, units, default, positive/nonnegative/free/integer.
 FIELDS = [
 ("Cavity and transmon","FC","Cavity frequency","MHz",5000.0,"positive"),
+("Cavity and transmon","NC","Cavity Fock levels (including vacuum)","",3,"cavity_levels"),
 ("Cavity and transmon","PHI_SWAP","Transmon flux at pulse peak","Phi/Phi0",0.26588630919611617,"nonnegative"),
 ("Cavity and transmon","EC","Charging energy E_C / h","MHz",250.0,"positive"),
 ("Cavity and transmon","EJ_MAX","Maximum Josephson energy / h","MHz",20000.0,"positive"),
@@ -188,6 +189,9 @@ def validate(values):
                          "the swap flux and EC. Remove N_01 from saved settings.")
     # Migrate the former shared delay without overwriting explicit new values.
     values = dict(values)
+    if values.pop("CAVITY_TRANSITIONS_MHZ", None):
+        warnings.warn("Saved cavity transition overrides were removed. All cavity transitions now use FC.",
+                      UserWarning, stacklevel=2)
     has_legacy_switch = 'SWITCH_DESTINATION_COUPLING' in values
     legacy_switch = values.pop('SWITCH_DESTINATION_COUPLING', None)
     if has_legacy_switch:
@@ -245,13 +249,6 @@ def validate(values):
                 values[mapping_key] = float(mapping) + legacy_offset
             except (TypeError, ValueError):
                 raise ValueError(f"Invalid mapping frequency for arm {arm}.") from None
-    legacy_nc = values.pop("NC", 2)
-    try:
-        legacy_nc = float(legacy_nc)
-    except (TypeError, ValueError):
-        raise ValueError("Invalid legacy cavity state count.") from None
-    if legacy_nc != 2:
-        raise ValueError("This model now has exactly 2 cavity states (0 and 1 photons); remove the previous NC setting to use the fixed model.")
     legacy_nt = values.pop("NT", 3)
     try:
         legacy_nt = float(legacy_nt)
@@ -300,6 +297,10 @@ def validate(values):
         if rule == "boolean":
             if value not in (0, 1):
                 raise ValueError(label + " must be 0 (calculated) or 1 (manual).")
+            value = int(value)
+        if rule == "cavity_levels":
+            if value < 2 or not value.is_integer():
+                raise ValueError(label + " must be an integer of at least 2.")
             value = int(value)
         config[key] = value
     for arm in (0, 1):

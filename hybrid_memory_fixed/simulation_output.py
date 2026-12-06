@@ -37,8 +37,8 @@ def _json_value(value):
     raise TypeError(f"Cannot serialize {type(value).__name__}")
 
 
-def write_report(directory, direction, settings, metadata, summary, traces, basis):
-    """Atomically publish complete numerical data before the figure show blocks."""
+def write_report(directory, direction, settings, metadata, summary, traces, basis, *, announce=True):
+    """Atomically save a complete numerical report."""
     if direction not in ("write", "read", "roundtrip"):
         raise ValueError("Unsupported report direction")
     folder = Path(directory)
@@ -51,7 +51,8 @@ def write_report(directory, direction, settings, metadata, summary, traces, basi
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(encoded, encoding="utf-8")
     temporary.replace(path)
-    print(f"Assistant numerical report ready: {path}", flush=True)
+    if announce:
+        print(f"Assistant numerical report ready: {path}", flush=True)
     return path
 
 
