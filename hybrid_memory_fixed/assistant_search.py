@@ -515,7 +515,7 @@ def screen(b, mode, stage='joint'):
                         for direction in MODES[mode])
         fixed_field_pulse = b._SETTINGS['CONSTANT_FLUX'] and (
             b._FIXED_WRITE_WAIT_NS is not None or immediate_constant_flux_read(b._SETTINGS))
-        if separated and not switched and not fixed_field_pulse:
+        if separated and not switched and not fixed_field_pulse and not b.OMEGA_EF:
             return sequential_screen(b, mode, stage)
     if mode.startswith('Simultaneous cavity resonance:'):
         from simultaneous_coupling import model

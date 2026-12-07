@@ -8,11 +8,12 @@ DIPOLE_TO_MHZ = 1.602176634e-19 * 5.29177210544e-11 / 6.62607015e-34 / 1e6
 def atomic_levels(config):
     return {'r0': (0, 0., config['K_R0']),
             'r1': (1, config['F_A_ZERO'], config['K_R1']),
+            'r2': (2, config['F_A_ZERO'] + config['F_R12_ZERO'], config['K_R2']),
             'wrong': (0, config['F_WRONG_SPLIT'], config['K_WRONG'])}
 
 
 def cavity_links(config):
-    return {'r1<-r0': 1.}
+    return {'r1<-r0': 1., 'r2<-r1': config['REL_R12_DIPOLE']}
 
 
 class AtomicModel:

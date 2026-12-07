@@ -15,7 +15,6 @@ BOHR_RADIUS = 5.29177210544e-11
 # Group, key, label, units, default, positive/nonnegative/free/integer.
 FIELDS = [
 ("Cavity and transmon","FC","Cavity frequency","MHz",5000.0,"positive"),
-("Cavity and transmon","NC","Cavity Fock levels (including vacuum)","",3,"cavity_levels"),
 ("Cavity and transmon","PHI_SWAP","Transmon flux at pulse peak","Phi/Phi0",0.26588630919611617,"nonnegative"),
 ("Cavity and transmon","EC","Charging energy E_C / h","MHz",250.0,"positive"),
 ("Cavity and transmon","EJ_MAX","Maximum Josephson energy / h","MHz",20000.0,"positive"),
@@ -38,10 +37,13 @@ FIELDS = [
 ("Coupling parameters","G_TC_MHZ","Transmon-cavity coupling g_TC / (2 pi)","MHz",11.023791568183459,"positive"),
 ("Coupling parameters","G_AC_MHZ","Atom-cavity coupling g_AC / (2 pi)","MHz",10.236358418015183,"positive"),
 ("Atom and electrodes","F_A_ZERO","Zero-field Rydberg transition","MHz",5150.0,"positive"),
+("Atom and electrodes","F_R12_ZERO","r1 ↔ r2 transition at zero field","MHz",5150.0,"positive"),
 ("Atom and electrodes","OPTICAL_TRANSITION_0","h0 ↔ r0 transition at zero field","MHz or auto","auto","optional_optical_frequency"),
 ("Atom and electrodes","OPTICAL_TRANSITION_1","h1 ↔ r1 transition at zero field","MHz or auto","auto","optional_optical_frequency"),
 ("Atom and electrodes","K_R0","Lower Rydberg Stark coefficient","MHz/(V/cm)^2",-2.0,"free"),
 ("Atom and electrodes","K_R1","Upper Rydberg Stark coefficient","MHz/(V/cm)^2",-12.0,"free"),
+("Atom and electrodes","K_R2","Higher Rydberg Stark coefficient","MHz/(V/cm)^2",-22.0,"free"),
+("Atom and electrodes","REL_R12_DIPOLE","r1 ↔ r2 coupling relative to r0 ↔ r1","dimensionless",1.0,"nonnegative"),
 ("Atom and electrodes","K_WRONG","Unwanted-level Stark coefficient","MHz/(V/cm)^2",-2.0,"free"),
 ("Atom and electrodes","GAP_CM","Electrode separation","cm",0.10,"positive"),
 ("Atom and electrodes","STRAY_FIELD","Static stray electric field","V/cm",0.20,"free"),
@@ -58,6 +60,7 @@ FIELDS = [
 ("Loss and coherence","T1_C","Cavity photon-number lifetime","us",200.0,"positive"),
 ("Loss and coherence","TAU_R0","Lower Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TAU_R1","Upper Rydberg lifetime","us",100.0,"positive"),
+("Loss and coherence","TAU_R2","Higher Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TAU_WRONG","Unwanted Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TPHI_R","Rydberg-pair pure dephasing time","us",100.0,"positive"),
 ("Loss and coherence","TPHI_H","Hyperfine pure dephasing time","us",100000.0,"positive"),
@@ -192,6 +195,15 @@ def validate(values):
     if values.pop("CAVITY_TRANSITIONS_MHZ", None):
         warnings.warn("Saved cavity transition overrides were removed. All cavity transitions now use FC.",
                       UserWarning, stacklevel=2)
+    try:
+        legacy_nc = float(values.pop("NC", 3))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid legacy cavity level count.") from None
+    if not legacy_nc.is_integer() or legacy_nc < 2:
+        raise ValueError("Invalid legacy cavity level count.")
+    if legacy_nc != 3:
+        warnings.warn("The cavity now uses exactly three Fock states (0, 1, 2).",
+                      UserWarning, stacklevel=2)
     has_legacy_switch = 'SWITCH_DESTINATION_COUPLING' in values
     legacy_switch = values.pop('SWITCH_DESTINATION_COUPLING', None)
     if has_legacy_switch:
@@ -262,7 +274,7 @@ def validate(values):
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid legacy Rydberg manifold.") from exc
     if legacy_levels != []:
-        raise ValueError("Additional Rydberg levels have been removed; remove the previous RYDBERG_MANIFOLD setting to use the fixed six-state atom.")
+        raise ValueError("Additional Rydberg levels configured through RYDBERG_MANIFOLD are unsupported. Remove RYDBERG_MANIFOLD and use the built-in r2 controls.")
     unknown = set(values) - set(DEFAULTS)
     if unknown:
         raise ValueError("Unknown settings: " + ", ".join(sorted(unknown)))
@@ -298,10 +310,6 @@ def validate(values):
             if value not in (0, 1):
                 raise ValueError(label + " must be 0 (calculated) or 1 (manual).")
             value = int(value)
-        if rule == "cavity_levels":
-            if value < 2 or not value.is_integer():
-                raise ValueError(label + " must be an integer of at least 2.")
-            value = int(value)
         config[key] = value
     for arm in (0, 1):
         transition = config[f"OPTICAL_TRANSITION_{arm}"]
@@ -325,9 +333,12 @@ def validate(values):
     if (config["OMEGA_EF"] and
             calculated_transmon_frequency(config, preparation_flux) <= config["EC"]):
         raise ValueError("Write preparation flux must give a positive e ↔ f transition frequency when OMEGA_EF is enabled.")
-    for label, value in coupling_strengths(config).items():
+    couplings = coupling_strengths(config)
+    for label, value in couplings.items():
         if not math.isfinite(value) or value <= 0:
             raise ValueError(label + " must be finite and greater than zero for swap timing.")
+    if not math.isfinite(config["REL_R12_DIPOLE"] * couplings["atom_coupling_MHz"]):
+        raise ValueError("The r1 ↔ r2 cavity coupling must be finite.")
     return config
 
 

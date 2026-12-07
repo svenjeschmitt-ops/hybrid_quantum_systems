@@ -5,7 +5,7 @@ CAVITY_ONE_LABEL = "Cavity |1>"
 
 
 ATOM_LABEL_ORDER = {label: index for index, label in enumerate(
-    ("h0", "h1", "r0", "r1", "r0_wrong", "r1_wrong"))}
+    ("h0", "h1", "r0", "r1", "r2", "r0_wrong", "r1_wrong"))}
 
 
 def resolved_population_labels(series):
@@ -23,6 +23,8 @@ def resolved_population_labels(series):
                 labels[key] = f"Cavity |{index}>"
         elif key in ("optical_intermediate_0", "optical_intermediate_1"):
             labels[key] = "Optical intermediate p"+key[-1]
+        elif key == "atom_rydberg_r2":
+            labels[key] = "r2"
         elif key.startswith("atom_neighbor_"):
             state = key.removeprefix("atom_neighbor_")
             labels[key] = {"wrong": "r0_wrong", "wrong_upper": "r1_wrong"}.get(state, state)

@@ -34,7 +34,7 @@ def configure_tk_libraries():
 configure_tk_libraries()
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 from tkinter.scrolledtext import ScrolledText
 from hybrid_settings import FIELDS, DEFAULTS, PULSE_DELAY_KEYS, validate, derived, resonant_flux
 from parameter_sweep import SWEEP_FIELDS, sweep_configs
@@ -69,7 +69,6 @@ PARAMETER_SYMBOLS = {
     "SIM_HOLD_SCALE": r"s_{\mathrm{sim}}",
     "SIM_RAMP": r"T_{\mathrm{ramp,sim}}",
     "FC": r"f_c",
-    "NC": r"N_C",
     "PHI_SWAP": r"\phi_{\mathrm{swap}}",
     "V_SWAP": r"V_{\mathrm{swap}}",
     "EC": r"\epsilon_C=E_C/h",
@@ -85,8 +84,11 @@ PARAMETER_SYMBOLS = {
     "E_ZPF_V_PER_M": r"E_{\mathrm{zpf}}",
     "DIPOLE_ALIGNMENT": r"\cos\theta",
     "F_A_ZERO": r"f_{A,0}",
+    "F_R12_ZERO": r"f_{12,0}",
     "K_R0": r"K_{r0}",
     "K_R1": r"K_{r1}",
+    "K_R2": r"K_{r2}",
+    "REL_R12_DIPOLE": r"g_{12}/g_{01}",
     "K_WRONG": r"K_w",
     "GAP_CM": r"\ell",
     "STRAY_FIELD": r"E_{\mathrm{stray}}",
@@ -98,6 +100,7 @@ PARAMETER_SYMBOLS = {
     "T1_C": r"T_{1,c}",
     "TAU_R0": r"\tau_{r0}",
     "TAU_R1": r"\tau_{r1}",
+    "TAU_R2": r"\tau_{r2}",
     "TAU_WRONG": r"\tau_w",
     "TPHI_R": r"T_{\phi,R}",
     "TPHI_H": r"T_{\phi,H}",
@@ -193,10 +196,11 @@ SECTION_EQUATIONS = {
         (
             r"$E(t)=V(t)/\ell+E_{\mathrm{stray}},\quad E_{\mathrm{swap}}=V_{\mathrm{swap}}/\ell+E_{\mathrm{stray}}$",
             r"$\varepsilon_i(E)=\varepsilon_i(0)+K_iE^2,\quad f_A(E)=\varepsilon_{r1}(E)-\varepsilon_{r0}(E)$",
+            r"$f_{12}(E)=f_{12,0}+(K_{r2}-K_{r1})E^2,\qquad H_{12}/\hbar=g_{12}(a|r2\rangle\langle r1|+\mathrm{h.c.})$",
             r"$V_{\mathrm{park}}=\ell(E_{\mathrm{park}}-E_{\mathrm{stray}}),\quad \Delta_A(t)=2\pi[f_A(E(t))-f_c]$",
             r"$\Delta_{w,r0}(E)=2\pi[\varepsilon_w(E)-\varepsilon_{r0}(E)],\qquad \Omega_w(t)=\eta\,\Omega(t)$",
         ),
-        'ε_i = energy/h relative to zero-field r0 (MHz). Quadratic defaults: ε_r0(0) = 0, ε_r1(0) = f_A,0, ε_w(0) = f_wrong,split. Extra offsets are relative to their branch.\n\nHold field constant uses the entered voltage throughout; interpret E_park = E_swap. ℓ: cm; E: V/cm; K: MHz/(V/cm)², including −α/(2h). w denotes one unwanted level (r0_wrong), with relative optical amplitude η. Equations use nominal controls.',
+        'ε_i = energy/h relative to zero-field r0 (MHz). The r2 zero-field energy is f_A,0 + f_12,0. Its cavity link uses the entered coupling ratio g12/g01. w denotes the unwanted optical level (r0_wrong), with relative optical amplitude η.\n\nHold field constant uses the entered voltage throughout. ℓ: cm; E: V/cm; K: MHz/(V/cm)², including −α/(2h). Equations use nominal controls.',
     ),
     "Loss and coherence": (
         (
@@ -205,7 +209,7 @@ SECTION_EQUATIONS = {
             r"$Z_T=2b^\dagger b-I,\quad Z_R=P_{r1}-P_{r0},\quad Z_H=P_{h1}-P_{h0}$",
             r"$\frac{1}{T_{2,T}}=\frac{1}{2T_{1,T}}+\frac{1}{T_{\phi,T}},\qquad Q_c=2\pi f_cT_{1,c}$",
         ),
-        'Times: μs. Rydberg r1 decays to r0; other Rydberg levels decay to lost. The unwanted atomic state has zero weight in Z_R. The T2 relation assumes standard relaxation and no optical drive.',
+        'Times: μs. Rydberg r2 decays to r1, r1 decays to r0, and r0 and the unwanted optical level decay to lost. The T2 relation assumes standard relaxation and no optical drive.',
     ),
     "Pulses and input state": (
         (
@@ -234,9 +238,9 @@ SECTION_EQUATIONS = {
         (
             r"$\mathcal{H}=H/\hbar,\quad \dot\rho=-i[\mathcal{H},\rho]+\sum_k\left(L_k\rho L_k^\dagger-\frac{1}{2}\{L_k^\dagger L_k,\rho\}\right)$",
             r"$i\,\frac{d|\psi\rangle}{dt}=\mathcal{H}|\psi\rangle\quad\mathrm{(noiseless)},\qquad \Delta t_{\mathrm{internal}}\leq\Delta t_{\max}=\mathrm{MAX\_STEP}$",
-            r"$D=3\times N_C\times6$",
+            r"$D=3\times3\times7$",
         ),
-        "The transmon has three states (g, e, f). The single harmonic cavity mode includes photon numbers 0 through NC−1 (NC = 3 by default). The atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
+        "The transmon has three states (g, e, f). The cavity has three Fock states (0, 1, 2). The atom has seven states (h0, h1, r0, r1, r2, loss, and the unwanted Rydberg state). "
         "The Hamiltonian ℋ is in rad/μs. Collapse rates are in 1/μs. Compare solver steps when checking numerical convergence.",
     ),
 }
@@ -378,10 +382,6 @@ class ParameterPanel:
                 if key == "PULSE_SHAPES":
                     from pulse_shape_editor import PulseShapeEditor
                     entry = ttk.Button(frame, text="Edit pulse shapes…", command=lambda v=value: PulseShapeEditor(root, v))
-                elif key == "NC":
-                    entry = ttk.Frame(frame)
-                    ttk.Label(entry, textvariable=value).pack(side="left", padx=(0, 12))
-                    ttk.Button(entry, text="Change…", command=self.change_cavity_levels).pack(side="left")
                 elif rule == "coupling_mode":
                     entry = ttk.Checkbutton(frame, variable=value, onvalue='always_on', offvalue='manual')
                 else:
@@ -949,16 +949,6 @@ class ParameterPanel:
             f"AC {d['atom_pulse_duration_us']:.5g} us.\n"
             f"Voltage minus flux peak delay: write {d['write_pulse_delay_ns']:+.5g} ns; "
             f"read {d['read_pulse_delay_ns']:+.5g} ns.")
-
-    def change_cavity_levels(self):
-        value = self.entries["NC"]
-        count = simpledialog.askinteger(
-            "Cavity Fock levels",
-            "Enter the total number of Fock levels, including vacuum.",
-            parent=self.root, initialvalue=int(value.get()), minvalue=2,
-        )
-        if count is not None:
-            value.set(str(count))
 
     def config(self):
         return validate({key:value.get() for key,value in self.entries.items()})

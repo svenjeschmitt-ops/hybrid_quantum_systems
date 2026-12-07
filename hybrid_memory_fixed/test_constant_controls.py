@@ -5,12 +5,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 
 from hybrid_settings import DEFAULTS, FIELDS, derived, validate, effective_controls
-from hybrid_panel import PARAMETER_SYMBOLS, ParameterPanel, parameter_symbol_png
+from hybrid_panel import PARAMETER_SYMBOLS, parameter_symbol_png
 
 
 class ConstantControlTests(unittest.TestCase):
@@ -76,27 +76,6 @@ class ConstantControlTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(key, PARAMETER_SYMBOLS)
                 self.assertTrue(parameter_symbol_png(key).startswith(b'\x89PNG'))
-
-    def test_cavity_levels_dialog_applies_custom_count_and_preserves_it_on_cancel(self):
-        panel = object.__new__(ParameterPanel)
-        panel.root = Mock()
-        count = Mock()
-        panel.entries = {"NC": count}
-        count.get.return_value = "3"
-
-        with patch("hybrid_panel.simpledialog.askinteger", return_value=12) as dialog:
-            panel.change_cavity_levels()
-        self.assertEqual(dialog.call_args.kwargs["initialvalue"], 3)
-        self.assertEqual(dialog.call_args.kwargs["minvalue"], 2)
-        count.set.assert_called_once_with("12")
-
-        count.reset_mock()
-        count.get.return_value = "12"
-        with patch("hybrid_panel.simpledialog.askinteger", return_value=None) as dialog:
-            panel.change_cavity_levels()
-        self.assertEqual(dialog.call_args.kwargs["initialvalue"], 12)
-        count.set.assert_not_called()
-
 
 if __name__ == '__main__':
     unittest.main()

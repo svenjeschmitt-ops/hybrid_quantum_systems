@@ -1,21 +1,24 @@
 Simulation basis
 ================
 The simulation uses an anharmonic three-level transmon (g, e, f), one harmonic
-cavity mode, and six atomic states (h0, h1, r0, r1, loss, and one unwanted
+cavity mode, and seven atomic states (h0, h1, r0, r1, r2, loss, and one unwanted
 Rydberg state). The e-f frequency is approximately the flux-dependent g-e
 frequency minus EC (E_C/h in MHz). The oscillator ladder gives the f-to-e
 matrix element a factor of sqrt(2) in cavity exchange and relaxation.
 
-The cavity includes |0>, |1>, and |2> by default. Click Change next to Cavity
-Fock levels to set the number of states including vacuum, or set NC in a JSON
-config. Cavity frequency (FC) sets every adjacent Fock transition. An explicit
-NC=2 reproduces the zero/one-photon cutoff. The transfer plots show
-the individual |2> and higher populations. Numerical reports give all Fock
-populations and, for NC above 2, their multiphoton sum P(n >= 2).
+The cavity basis is fixed at |0>, |1>, and |2>. Cavity frequency (FC) sets
+every adjacent Fock transition. The transfer plots and numerical reports
+include the |2> population.
 Report peaks are maxima over the sampled times. The cavity has no direct drive.
 With the e-f drive off, the model's SWAP and optical mapping terms conserve
 logical excitation number, and relaxation only removes excitations. Logical
 inputs therefore stay in the zero- and one-excitation sectors.
+
+The second atomic cavity link connects |1,r1> to |0,r2>. Set F_R12_ZERO
+for its zero-field transition frequency, K_R2 for the r2 Stark coefficient,
+REL_R12_DIPOLE for the coupling ratio g12/g01, and TAU_R2 for the r2-to-r1
+decay time. These defaults are illustrative. The plots and reports include
+the r2 population.
 
 In Cavity & transmon, set the write preparation e ↔ f Rabi frequency (OMEGA_EF
 in JSON, in MHz) to enable the selective microwave drive. Its sin-squared

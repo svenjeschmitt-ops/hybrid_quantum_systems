@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import qutip as qt
 
 import backend as b
@@ -18,11 +19,11 @@ import simultaneous_coupling
 class FixedBasisTests(unittest.TestCase):
     def test_dimensions_and_controls(self):
         keys = {row[1] for row in FIELDS}
-        self.assertIn('NC', keys)
+        self.assertNotIn('NC', keys)
         self.assertNotIn('NT', keys)
         self.assertNotIn('RYDBERG_MANIFOLD', keys)
-        self.assertEqual((b.NT, b.NC, b.NA), (3, 3, 6))
-        self.assertEqual(set(b.ATOM_STATES), {'h0', 'h1', 'r0', 'r1', 'lost', 'wrong'})
+        self.assertEqual((b.NT, b.NC, b.NA), (3, 3, 7))
+        self.assertEqual(set(b.ATOM_STATES), {'h0', 'h1', 'r0', 'r1', 'r2', 'lost', 'wrong'})
         ground, excited, higher = (qt.tensor(level, qt.basis(b.NC, 0), b.h0)
                                    for level in (b.g, b.e, b.f))
         self.assertEqual([qt.expect(b.Ptransmon_leakage, state)
@@ -31,12 +32,13 @@ class FixedBasisTests(unittest.TestCase):
         self.assertAlmostEqual(excited.overlap(b.sm * higher), 2**0.5)
 
     def test_legacy_settings_are_not_silently_discarded(self):
-        self.assertEqual(validate({'NC': 2, 'NT': 2, 'RYDBERG_MANIFOLD': []}),
-                         validate({'NC': 2}))
-        self.assertEqual(validate({'NC': '5'})['NC'], 5)
+        self.assertEqual(validate({'NC': 3, 'NT': 2, 'RYDBERG_MANIFOLD': []}), validate({}))
+        for old_count in (2, '5'):
+            with self.subTest(NC=old_count), self.assertWarnsRegex(UserWarning, 'exactly three Fock states'):
+                self.assertEqual(validate({'NC': old_count}), validate({}))
         self.assertEqual(validate({'NT': 3}), validate({}))
         for invalid in (1, 2.5):
-            with self.subTest(NC=invalid), self.assertRaisesRegex(ValueError, 'integer of at least 2'):
+            with self.subTest(NC=invalid), self.assertRaisesRegex(ValueError, 'Invalid legacy cavity level count'):
                 validate({'NC': invalid})
         with self.assertRaisesRegex(ValueError, 'exactly 3 transmon levels'):
             validate({'NT': 4})
@@ -47,12 +49,13 @@ class FixedBasisTests(unittest.TestCase):
         _, write = b.simulate(0, 1, noisy=False, include_storage=False)
         _, read, *_ = b.evolve_read(b.retrieval_initial(0, 1), noisy=False)
         for states in (write, read):
-            self.assertEqual(states[-1].dims, [[3, 3, 6], [1]])
+            self.assertEqual(states[-1].dims, [[3, 3, 7], [1]])
             self.assertAlmostEqual(states[-1].norm(), 1, places=6)
             self.assertLess(max(qt.expect(b.Ptransmon_leakage, states)), 1e-10)
             metrics = b.multilevel_metrics(states)
             self.assertGreater(max(metrics['cavity_level_1']), 0.1)
             self.assertLess(max(metrics['cavity_multiphoton_population']), 1e-10)
+            self.assertLess(max(metrics['atom_rydberg_r2']), 1e-10)
         self.assertGreaterEqual(qt.expect(b.Pwrong, write[-1]), 0)
 
     def test_cavity_ladder_and_population_diagnostics(self):
@@ -65,11 +68,31 @@ class FixedBasisTests(unittest.TestCase):
         self.assertAlmostEqual(metrics['cavity_level_2']['final'], .3)
         self.assertAlmostEqual(metrics['cavity_multiphoton_population']['final'], .3)
 
+    def test_two_photon_rydberg_ladder_and_decay(self):
+        initial, middle, target = (qt.tensor(b.g, qt.basis(b.NC, photons), atom)
+                                   for photons, atom in ((2, b.r0), (1, b.r1), (0, b.r2)))
+        self.assertAlmostEqual(middle.overlap(b.H_AC * initial), b.G_AC * 2**0.5)
+        self.assertAlmostEqual(target.overlap(b.H_AC * middle), b.G_R12)
+        self.assertAlmostEqual(target.overlap(b.H(0) * middle), b.G_R12)
+        h_read, *_ = b.retrieval_model()
+        self.assertAlmostEqual(target.overlap(h_read(0) * middle), b.G_R12)
+        self.assertAlmostEqual(target.overlap(b.transfer_couplings('write', .01)[1][0] * middle),
+                               b.G_R12)
+
+        resonance = np.hypot(2**0.5*b.G_AC, b.G_R12)
+        result = qt.sesolve(b.H_AC, initial, [0, np.pi/resonance], e_ops=[b.Pr2])
+        self.assertGreater(result.expect[0][-1], .8)
+        self.assertEqual(b.multilevel_summary(target)['atom_rydberg_r2']['final'], 1)
+
+        decay_target = qt.tensor(b.g, qt.basis(b.NC, 0), b.r1)
+        generator = qt.liouvillian(0*b.H_AC, b.C_OPS)
+        self.assertAlmostEqual(qt.expect(decay_target.proj(), generator(target.proj())), 1/b.TAU_R2)
+
     def test_legacy_cavity_overrides_load_as_one_harmonic_frequency(self):
-        settings = {"NC": 5, "FC": 5000, "CAVITY_TRANSITIONS_MHZ": [4950, None, 4900]}
+        settings = {"NC": 3, "FC": 5000, "CAVITY_TRANSITIONS_MHZ": [4950, None, 4900]}
         with self.assertWarnsRegex(UserWarning, "All cavity transitions now use FC"):
             config = validate(settings)
-        self.assertEqual(config, validate({"NC": 5, "FC": 5000}))
+        self.assertEqual(config, validate({"FC": 5000}))
         self.assertEqual(validate({"CAVITY_TRANSITIONS_MHZ": []}), validate({}))
 
     def test_resonant_write_pulse_populates_f(self):
@@ -95,6 +118,7 @@ class FixedBasisTests(unittest.TestCase):
         population = metrics['transmon_level_2']
         self.assertGreater(population[list(times).index(prep_end)], .98)
         self.assertGreater(max(metrics['cavity_level_2']), 1e-6)
+        self.assertGreater(max(metrics['atom_rydberg_r2']), 1e-6)
 
         _, states, *_ = driven.evolve_read(driven.retrieval_initial(0, 1), noisy=False)
         self.assertLess(max(qt.expect(driven.Ptransmon_leakage, states)), 1e-10)

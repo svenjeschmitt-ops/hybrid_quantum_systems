@@ -108,6 +108,7 @@ TPHI_T = parameter("TPHI_T", 150.0)
 T1_C = parameter("T1_C", 200.0)
 TAU_R0 = parameter("TAU_R0", 100.0)
 TAU_R1 = parameter("TAU_R1", 100.0)
+TAU_R2 = parameter("TAU_R2", 100.0)
 # Paper example: 43P3/2 is 1320 MHz above 43P1/2 (PDF p. 8).
 # Only the neighbor splitting is borrowed; the full atomic pair is illustrative.
 F_WRONG_SPLIT = parameter("F_WRONG_SPLIT", 1320.0)
@@ -202,16 +203,14 @@ def electrode_voltage(t):
 def electric_field(t):
     return electrode_voltage(t) / GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"]
 
-# Hilbert space: three-state transmon, one truncated harmonic mode, six-state atom.
-# Basis: h0, h1, r0, r1, loss, wrong-Rydberg.
-NC = _SETTINGS["NC"]
+# Three transmon levels, three cavity Fock states, and seven atomic states.
+NC = 3
 NT = 3
-EXTRA_LEVELS = []
-NA = 6
+NA = 7
 g, e, f = [qt.basis(NT, j) for j in range(NT)]
-h0, h1, r0, r1, lost, wrong = [qt.basis(NA, j) for j in range(6)]
-ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong"),
-                       (h0, h1, r0, r1, lost, wrong)))
+h0, h1, r0, r1, lost, wrong, r2 = [qt.basis(NA, j) for j in range(NA)]
+ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong", "r2"),
+                       (h0, h1, r0, r1, lost, wrong, r2)))
 IT, IC, IA = qt.qeye(NT), qt.qeye(NC), qt.qeye(NA)
 
 def A(target, source):
@@ -232,7 +231,7 @@ if NC > 2:
         _CAVITY_POPULATIONS[f"cavity_level_{j}"] for j in range(2, NC))
 Ph0, Ph1, Pr0, Pr1, Plost = [A(s, s) for s in (h0, h1, r0, r1, lost)]
 Pwrong_base = A(wrong, wrong)
-Pextra = 0 * Pwrong_base
+Pr2 = A(r2, r2)
 Pwrong = Pwrong_base
 Zt = 2 * Nt - qt.tensor(IT, IC, IA)
 Zr = Pr1 - Pr0
@@ -272,7 +271,7 @@ def atom_detuning_MHz(field, offsets=True):
 
 
 def extra_atomic_terms(field):
-    return []
+    return [[Pr2, lambda t: TWOPI * atomic_energy_MHz("r2", field(t))]]
 
 
 def multilevel_metrics(states):
@@ -280,7 +279,8 @@ def multilevel_metrics(states):
     if isinstance(states, qt.Qobj):
         states = [states]
     ops = {"transmon_leakage": Ptransmon_leakage,
-           "atom_unwanted_population": Pwrong,
+           "atom_unwanted_population": Pwrong + Pr2,
+           "atom_rydberg_r2": Pr2,
            "atom_neighbor_wrong": Pwrong_base,
            **{f"transmon_level_{j}": qt.tensor(qt.basis(NT, j).proj(), IC, IA)
               for j in range(NT)},
@@ -352,9 +352,12 @@ def map1_conj(t):
 # The original model keeps both couplings active; optional switching below is
 # an idealized additional hardware assumption, not an effect of detuning.
 Rplus = A(r1, r0)
-H_coupling = G_TC * (a.dag() * sm + a * sm.dag()) + G_AC * (
-    a * Rplus + a.dag() * Rplus.dag()
-)
+R12plus = A(r2, r1)
+G_R12 = TWOPI * float(_ATOMIC_MODEL.coupling("r2<-r1", E_SWAP))
+H_TC = G_TC * (a.dag() * sm + a * sm.dag())
+H_AC = (G_AC * (a * Rplus + a.dag() * Rplus.dag())
+        + G_R12 * (a * R12plus + a.dag() * R12plus.dag()))
+H_coupling = H_TC + H_AC
 # The same laser drives the desired and undesired optical transitions.
 # Hermitian-conjugate terms also allow stimulated return from the wrong state.
 # The reverse r0->h0 mapping pulse can therefore excite h0->wrong as well.
@@ -372,11 +375,9 @@ def transfer_couplings(direction, switch_time):
     """Idealized instantaneous destination-coupling switch, or always on."""
     if switch_time is None:
         return coupling_terms(electric_field)
-    tc = G_TC * (a.dag()*sm + a*sm.dag())
-    ac = G_AC * (a*Rplus + a.dag()*Rplus.dag())
     def enabled(t):
         return float(t >= switch_time)
-    return [tc, [ac, enabled]] if direction == 'write' else [[tc, enabled], ac]
+    return [H_TC, [H_AC, enabled]] if direction == 'write' else [[H_TC, enabled], H_AC]
 
 
 def integration_points(start, end, switch_time):
