@@ -20,14 +20,16 @@ MODES = {
     'Both transfer directions': ('write', 'read'),
     'Transmon to atom': ('write',),
     'Atom to transmon': ('read',),
+    'Bloch-sphere fidelity': ('write', 'read'),
+    'Entanglement transfer': ('write', 'read'),
     'Simultaneous cavity resonance: both directions': ('write', 'read'),
     'Simultaneous cavity resonance: transmon to atom': ('write',),
     'Simultaneous cavity resonance: atom to transmon': ('read',),
 }
 # These alter the protocol rather than the requested memory task or noise model.
-CONTROL_FIELDS = {'PHI_SWAP', 'PHI_PARK', 'V_SWAP', 'E_PARK', 'CONSTANT_FLUX',
-                  'CONSTANT_FIELD', 'TC_PULSE_SCALE', 'AC_PULSE_SCALE', 'RAMP',
-                  'SIM_HOLD_SCALE', 'SIM_RAMP', 'WRITE_PULSE_DELAY_NS', 'READ_PULSE_DELAY_NS', 'OMEGA', 'OMEGA_1', 'GAP'}
+CONTROL_FIELDS = {'PHI_SWAP', 'PHI_PARK', 'E_SWAP', 'E_PARK', 'CONSTANT_FLUX',
+                  'CONSTANT_FIELD', 'TC_PULSE_DURATION_NS', 'AC_PULSE_DURATION_NS',
+                  'SIM_HOLD_SCALE', 'WRITE_PULSE_DELAY_NS', 'READ_PULSE_DELAY_NS', 'OMEGA', 'OMEGA_1', 'GAP'}
 GAIN_THRESHOLD = 1e-5
 
 
@@ -40,7 +42,7 @@ def reference_only(proposal):
         return False
     from codex_assistant import tuning_context
     references = tuning_context(proposal['base_settings'], proposal['mode'])['resonance_reference']
-    return all(key in ('PHI_SWAP', 'V_SWAP') and key in references
+    return all(key in ('PHI_SWAP', 'E_SWAP') and key in references
                and math.isclose(float(value), references[key], rel_tol=0, abs_tol=1e-12)
                for key, value in proposal['changes'].items())
 

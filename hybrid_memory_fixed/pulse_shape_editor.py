@@ -8,7 +8,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from pulse_shapes import CHANNELS, parse_shapes, pulse_window
 
-LABELS = ('Optical h0 ↔ r0', 'Optical h1 ↔ r1', 'Transmon flux', 'Atomic voltage')
+LABELS = ('Optical h0 ↔ r0', 'Optical h1 ↔ r1', 'Transmon flux', 'Atomic electric field')
 
 
 class PulseShapeEditor:

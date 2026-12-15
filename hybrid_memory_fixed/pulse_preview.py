@@ -4,7 +4,7 @@ import numpy as np
 
 from atomic_model import AtomicModel
 from pulse_shapes import parse_shapes, pulse_window
-from hybrid_settings import (calculated_swap_field, calculated_transmon_frequency,
+from hybrid_settings import (write_mapping_arms, calculated_swap_field, calculated_transmon_frequency,
                              derived, effective_controls, pulse_intervals, validate,
                              constant_field_intervals, fixed_constant_flux_intervals,
                              fixed_control_write_wait, immediate_constant_field_read)
@@ -57,7 +57,10 @@ def control_preview(settings, direction='write', times=None, report=None):
         points = [np.linspace(0, finish, 601),
                   np.array([*prep, *tc, *ac, *mapping, sum(tc)/2, sum(ac)/2])]
         intervals = [tc, ac, (0., optical0), (mapping_start, mapping_start+optical0)]
-        intervals.append((mapping_start, mapping_start+optical1) if direction == 'write' else (0., optical1))
+        if direction == 'write':
+            intervals[-1:] = write_mapping_arms(config, mapping_start, optical0, optical1)
+        else:
+            intervals.append((0., optical1))
         points.extend(np.linspace(*interval, 257) for interval in intervals)
         times = np.unique(np.concatenate(points))
         times = times[times <= finish]
@@ -73,30 +76,31 @@ def control_preview(settings, direction='write', times=None, report=None):
         field = controls['E_PARK']+(calculated_swap_field(controls)-controls['E_PARK'])*window(ac, 'voltage')
     start = mapping[0]
     if direction == 'write':
-        optical_0 = config['OMEGA']*(window((0., optical0), 'optical0') + window((start, start+optical0), 'optical0'))
-        optical_1 = config['OMEGA_1']*window((start, start+optical1), 'optical1')
+        arm0, arm1 = write_mapping_arms(config, start, optical0, optical1)
+        optical_0 = config['OMEGA']*(window((0., optical0), 'optical0') + window(arm0, 'optical0'))
+        optical_1 = config['OMEGA_1']*window(arm1, 'optical1')
     else:
         optical_0 = config['OMEGA']*(window((0., optical0), 'optical0') + window((start, start+optical0), 'optical0'))
         optical_1 = config['OMEGA_1']*window((0., optical1), 'optical1')
     transmon_ef = (config['OMEGA_EF'] * pulse_window(times, 0., optical0, {}, 'transmon_ef')
                    if direction == 'write' else np.zeros_like(times))
-    voltage = config['GAP_CM']*(field-config['STRAY_FIELD'])
     transmon = np.array([calculated_transmon_frequency(config, phi)-config['FC'] for phi in flux])
     atom = np.asarray(AtomicModel(config).transition(field))-config['FC']
     if report is not None:
         series = report['traces']['controls']['series']
         flux = np.asarray(series['flux_Phi_over_Phi0'], dtype=float)
-        voltage = np.asarray(series['electrode_voltage_V'], dtype=float)
+        # Reports written before the field-only inputs carry no field trace.
+        field = np.asarray(series.get('electric_field_V_per_cm', field), dtype=float)
         transmon = np.asarray(series['transmon_detuning_MHz'], dtype=float)
         atom = np.asarray(series['atom_detuning_MHz'], dtype=float)
         transmon_ef = np.asarray(series.get('transmon_ef_rabi_MHz', transmon_ef), dtype=float)
-        if any(values.shape != times.shape for values in (flux, voltage, transmon, atom, transmon_ef)):
+        if any(values.shape != times.shape for values in (flux, field, transmon, atom, transmon_ef)):
             raise ValueError('Run report control traces do not match their time axis')
     switch = report.get('summary',{}).get('idealized_coupling_switch') if report else None
     return dict(settings=config, direction=direction, source='simulation' if report is not None else 'nominal',
                 fixed_timing=fixed_timing,
                 coupling_switch_us=(float(switch['time_us']) if switch else nominal_switch if report is None else None),
-                time_us=times.tolist(), flux=flux.tolist(), voltage=voltage.tolist(),
+                time_us=times.tolist(), flux=flux.tolist(), field=field.tolist(),
                 optical0=optical_0.tolist(), optical1=optical_1.tolist(),
                 transmon_ef=transmon_ef.tolist(),
                 transmon_detuning=transmon.tolist(), atom_detuning=atom.tolist(),

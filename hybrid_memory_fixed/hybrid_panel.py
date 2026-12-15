@@ -48,6 +48,7 @@ MODES = [
 ("Both transfer directions", []),
 ("Transmon to atom", ["--write-only"]),
 ("Atom to transmon", ["--retrieve"]),
+("Bloch-sphere fidelity", ["--bloch-sphere"]),
 ]
 
 
@@ -57,7 +58,8 @@ PARAMETER_SYMBOLS = {
     "IMMEDIATE_CONSTANT_FLUX_READ": r"t_{\mathrm{wait}}=0",
     "IMMEDIATE_CONSTANT_FLUX_WRITE": r"t_{\mathrm{wait,write}}=0",
     "CONSTANT_FLUX_WRITE_WAIT_NS": r"t_{\mathrm{wait,write}}",
-    "CONSTANT_FIELD": r"E(t)=V_{\mathrm{swap}}/\ell+E_{\mathrm{stray}}",
+    "CONSTANT_FIELD": r"E(t)=E_{\mathrm{swap}}",
+    "WRITE_MAPPING_END_ALIGNED": r"t_{\mathrm{end},0}=t_{\mathrm{end},1}",
     "IMMEDIATE_CONSTANT_FIELD_READ": r"t_{\mathrm{wait}}=0",
     "IMMEDIATE_CONSTANT_FIELD_WRITE": r"t_{\mathrm{wait,write}}=0",
     "CONSTANT_FIELD_WRITE_WAIT_NS": r"t_{\mathrm{wait,write}}",
@@ -67,10 +69,9 @@ PARAMETER_SYMBOLS = {
     "WRITE_PULSE_DELAY_NS": r"\tau_{\mathrm{write}}",
     "READ_PULSE_DELAY_NS": r"\tau_{\mathrm{read}}",
     "SIM_HOLD_SCALE": r"s_{\mathrm{sim}}",
-    "SIM_RAMP": r"T_{\mathrm{ramp,sim}}",
     "FC": r"f_c",
     "PHI_SWAP": r"\phi_{\mathrm{swap}}",
-    "V_SWAP": r"V_{\mathrm{swap}}",
+    "E_SWAP": r"E_{\mathrm{swap}}",
     "EC": r"\epsilon_C=E_C/h",
     "EJ_MAX": r"\epsilon_{J,\max}=E_{J,\max}/h",
     "ASYMMETRY": r"d",
@@ -84,14 +85,9 @@ PARAMETER_SYMBOLS = {
     "E_ZPF_V_PER_M": r"E_{\mathrm{zpf}}",
     "DIPOLE_ALIGNMENT": r"\cos\theta",
     "F_A_ZERO": r"f_{A,0}",
-    "F_R12_ZERO": r"f_{12,0}",
     "K_R0": r"K_{r0}",
     "K_R1": r"K_{r1}",
-    "K_R2": r"K_{r2}",
-    "REL_R12_DIPOLE": r"g_{12}/g_{01}",
     "K_WRONG": r"K_w",
-    "GAP_CM": r"\ell",
-    "STRAY_FIELD": r"E_{\mathrm{stray}}",
     "E_PARK": r"E_{\mathrm{park}}",
     "F_WRONG_SPLIT": r"f_{\mathrm{wrong,split}}",
     "REL_WRONG_DIPOLE": r"\eta",
@@ -100,20 +96,24 @@ PARAMETER_SYMBOLS = {
     "T1_C": r"T_{1,c}",
     "TAU_R0": r"\tau_{r0}",
     "TAU_R1": r"\tau_{r1}",
-    "TAU_R2": r"\tau_{r2}",
     "TAU_WRONG": r"\tau_w",
+    "DRESS_ENABLED": r"\Omega_d\neq 0",
+    "DRESS_UPPER": r"|r_1\rangle\leftrightarrow|d\rangle",
+    "DRESS_DIRECT": r"|r_0\rangle\leftrightarrow|r_1\rangle",
+    "DRESS_RABI_MHZ": r"\Omega_d/2\pi",
+    "DRESS_FREQ_MHZ": r"f_{\mathrm{mw}}",
+    "DRESS_SPLIT_MHZ": r"f_{d,\mathrm{split}}",
+    "K_DRESS": r"K_d",
+    "TAU_DRESS": r"\tau_d",
     "TPHI_R": r"T_{\phi,R}",
     "TPHI_H": r"T_{\phi,H}",
     "OMEGA": r"\Omega_{0}/(2\pi)",
     "OMEGA_1": r"\Omega_{1}/(2\pi)",
     "PULSE_SHAPES": r"w_j(t)",
-    "OPTICAL_TRANSITION_0": r"f_{\mathrm{at},0}(0)",
-    "OPTICAL_MAPPING_0": r"f_{\mathrm{map},0}",
-    "OPTICAL_TRANSITION_1": r"f_{\mathrm{at},1}(0)",
-    "OPTICAL_MAPPING_1": r"f_{\mathrm{map},1}",
-    "RAMP": r"T_{\mathrm{ramp}}",
-    "TC_PULSE_SCALE": r"s_{TC}",
-    "AC_PULSE_SCALE": r"s_{AC}",
+    "OPTICAL_DETUNING_0": r"\Delta_{\mathrm{L},0}/(2\pi)",
+    "OPTICAL_DETUNING_1": r"\Delta_{\mathrm{L},1}/(2\pi)",
+    "TC_PULSE_DURATION_NS": r"T_{TC}",
+    "AC_PULSE_DURATION_NS": r"T_{AC}",
     "GAP": r"T_{\mathrm{gap}}",
     "STORAGE": r"T_{\mathrm{storage}}",
     "INPUT_THETA": r"\vartheta",
@@ -158,10 +158,10 @@ SECTION_EQUATIONS = {
     "Simultaneous resonance": (
         (
             r"$\mathrm{pulsed\ targets}:\quad f_T(\phi_{\mathrm{res}})=f_A(E_{\mathrm{res}})=f_c$",
-            r"$G=\sqrt{g_{TC}^2+g_{AC}^2},\qquad T_{\mathrm{sim}}=s_{\mathrm{sim}}(2T_{r,\mathrm{eff}}+\pi/G)$",
+            r"$G=\sqrt{g_{TC}^2+g_{AC}^2},\qquad T_{\mathrm{sim}}=s_{\mathrm{sim}}\,\pi/G$",
             r"$P_{\max}=4g_{TC}^2g_{AC}^2/(g_{TC}^2+g_{AC}^2)^2$",
         ),
-        'Pulsed controls reach their resonant targets at the shared midpoint and return to park. Constant controls use the entered values and may be detuned. T_r,eff = 0 when both controls are constant; otherwise it is SIM_RAMP. Couplings are reference magnitudes at the interaction point. The ideal P_max assumes constant resonance, one excitation, no loss and only the desired three-state chain; rounded pulses and unwanted atomic excitation change transfer. Storage follows writing and precedes retrieval.',
+        'Pulsed controls reach their resonant targets at the shared midpoint and return to park. Constant controls use the entered values and may be detuned. Couplings are reference magnitudes at the interaction point. The ideal P_max assumes constant resonance, one excitation, no loss and only the desired three-state chain; rounded pulses and unwanted atomic excitation change transfer. Storage follows writing and precedes retrieval.',
     ),
     "Cavity and transmon": (
         (
@@ -188,37 +188,44 @@ SECTION_EQUATIONS = {
         (
             r"$g_{TC}=2\pi\,g_{TC,\mathrm{input}},\qquad g_{AC}=2\pi\,g_{AC,\mathrm{input}}$",
             r"$f_{\mathrm{swap},j}=2g_{j,\mathrm{input}},\qquad t_{\mathrm{ref},j}=1/(4g_{j,\mathrm{input}})$",
-            r"$T_j=s_j(2T_{\mathrm{ramp}}+t_{\mathrm{ref},j}),\qquad j\in\{TC,AC\}$",
         ),
         'Inputs are g/(2π) in MHz; Hamiltonian couplings are in rad/μs. Couplings are the on-state values. With destination coupling off for a constant-control run, it is zero until the entered start time and takes its entered value afterward. Enter separate times for write and read.',
     ),
     "Atom and electrodes": (
         (
-            r"$E(t)=V(t)/\ell+E_{\mathrm{stray}},\quad E_{\mathrm{swap}}=V_{\mathrm{swap}}/\ell+E_{\mathrm{stray}}$",
+            r"$E(t)=E_{\mathrm{park}}+[E_{\mathrm{swap}}-E_{\mathrm{park}}]w_{AC}(t)$",
             r"$\varepsilon_i(E)=\varepsilon_i(0)+K_iE^2,\quad f_A(E)=\varepsilon_{r1}(E)-\varepsilon_{r0}(E)$",
-            r"$f_{12}(E)=f_{12,0}+(K_{r2}-K_{r1})E^2,\qquad H_{12}/\hbar=g_{12}(a|r2\rangle\langle r1|+\mathrm{h.c.})$",
-            r"$V_{\mathrm{park}}=\ell(E_{\mathrm{park}}-E_{\mathrm{stray}}),\quad \Delta_A(t)=2\pi[f_A(E(t))-f_c]$",
+            r"$\Delta_A(t)=2\pi[f_A(E(t))-f_c]$",
             r"$\Delta_{w,r0}(E)=2\pi[\varepsilon_w(E)-\varepsilon_{r0}(E)],\qquad \Omega_w(t)=\eta\,\Omega(t)$",
         ),
-        'ε_i = energy/h relative to zero-field r0 (MHz). The r2 zero-field energy is f_A,0 + f_12,0. Its cavity link uses the entered coupling ratio g12/g01. w denotes the unwanted optical level (r0_wrong), with relative optical amplitude η.\n\nHold field constant uses the entered voltage throughout. ℓ: cm; E: V/cm; K: MHz/(V/cm)², including −α/(2h). Equations use nominal controls.',
+        'E is the total electric field at the atom. ε_i = energy/h relative to zero-field r0 (MHz). w denotes the unwanted optical level (r0_wrong), with relative optical amplitude η.\n\nHold field constant uses the entered swap field throughout. E: V/cm; K: MHz/(V/cm)², including −α/(2h). Equations use nominal controls.',
+    ),
+    "Microwave dressing": (
+        (
+            r"$H_d/\hbar=\frac{\Omega_d}{2}\left(|d\rangle\langle t|+|t\rangle\langle d|\right)+2\pi\Delta_d(E)\,P_d,\quad t\in\{r_0,r_1\}$",
+            r"$\Delta_d(E)=f_{d,\mathrm{split}}-\mathrm{sgn}(f_{d,\mathrm{split}})\,f_{\mathrm{mw}}+(K_d-K_t)E^2$",
+            r"$\delta_t=\frac{1}{2}\left[\Delta_d-\mathrm{sgn}(\Delta_d)\sqrt{\Delta_d^2+(\Omega_d/2\pi)^2}\right],\quad f_A=\tilde\varepsilon_{r1}-\tilde\varepsilon_{r0}$",
+            r"$p_d=\frac{1}{2}\left[1-|\Delta_d|/\sqrt{\Delta_d^2+(\Omega_d/2\pi)^2}\right],\qquad L_d=|\mathrm{lost}\rangle\langle d|/\sqrt{\tau_d}$",
+        ),
+        'Continuous microwave dressing couples the dressed level t (r0, or r1 when checked) to an auxiliary Rydberg level d, included as a seventh atomic state. Frequencies in MHz; Ω_d/2π is the Rabi frequency. δ_t is the light shift of the dressed level and p_d its auxiliary admixture. Optical carriers follow the dressed resonance. Use rydberg_arc.py --dress to design these values from ARC.',
     ),
     "Loss and coherence": (
         (
-            r"$L_T=b/\sqrt{T_{1,T}},\quad L_C=a/\sqrt{T_{1,c}},\quad L_j=|k_j\rangle\langle j|/\sqrt{\tau_j}$",
+            r"$L_T=b/\sqrt{T_{1,T}},\quad L_C=a/\sqrt{T_{1,c}},\quad L_j=|\mathrm{lost}\rangle\langle j|/\sqrt{\tau_j}$",
             r"$L_{\phi,T}=\frac{Z_T}{\sqrt{2T_{\phi,T}}},\qquad L_{\phi,R}=\frac{Z_R}{\sqrt{2T_{\phi,R}}},\qquad L_{\phi,H}=\frac{Z_H}{\sqrt{2T_{\phi,H}}}$",
             r"$Z_T=2b^\dagger b-I,\quad Z_R=P_{r1}-P_{r0},\quad Z_H=P_{h1}-P_{h0}$",
             r"$\frac{1}{T_{2,T}}=\frac{1}{2T_{1,T}}+\frac{1}{T_{\phi,T}},\qquad Q_c=2\pi f_cT_{1,c}$",
         ),
-        'Times: μs. Rydberg r2 decays to r1, r1 decays to r0, and r0 and the unwanted optical level decay to lost. The T2 relation assumes standard relaxation and no optical drive.',
+        'Times: μs. Every Rydberg level (r0, r1, the unwanted optical level and the dressing level) decays to lost. The T2 relation assumes standard relaxation and no optical drive.',
     ),
     "Pulses and input state": (
         (
             r"$\Omega_j(t)=\Omega_{j,\max}\sin^2\!\left(\frac{\pi(t-t_0)}{T_j}\right),\quad \int\Omega_j(t)\,dt=\pi,\quad T_j=\frac{2\pi}{\Omega_{j,\max}},\quad j=0,1$",
-            r"$t_{\mathrm{ref},j}=\frac{\pi}{2g_j},\qquad T_j=s_j(2T_{\mathrm{ramp}}+t_{\mathrm{ref},j}),\quad j=TC,AC$",
+            r"$T_{TC},\ T_{AC}:\ \mathrm{entered\ pulse\ durations};\qquad t_{\mathrm{ref},j}=\frac{\pi}{2g_j}\ \mathrm{(reference\ only)}$",
             r"$w(u)=\sin^2(\pi u/T_{\mathrm{swap}}),\quad 0\leq u\leq T_{\mathrm{swap}};\qquad w=0\ \mathrm{outside}$",
             r"$|\psi_{\mathrm{in}}\rangle=\cos(\vartheta/2)|0_L\rangle+e^{i\varphi}\sin(\vartheta/2)|1_L\rangle,\quad t_{\mathrm{end,write}}=t_{\mathrm{map,end}}+T_{\mathrm{storage}}$",
         ),
-        'Times: μs; delays: ns; angles: degrees. Ω_max is angular frequency. The π area is a reference, not guaranteed transfer. Each transition has its own effective peak Ω and nominal sin² pulse duration; the two mapping pulses start together and the stage ends when both finish. Detailed pulse shapes can change peak, area, and transfer; durations are not automatically recalibrated. For each arm, enter the measured zero-field transition frequency and the effective two-photon mapping frequency, both in MHz; use auto for both to retain nominally resonant controls. The transition shifts by K times electric field squared. The mapping carrier stays fixed during each run, including tolerance variations. The same carrier applies to preparation, write and read pulses.\n\nLogical states: g/e for writing, h0/h1 for retrieval. Storage follows writing and precedes retrieval. GAP separates optical and exchange stages. Delay = voltage peak − flux peak; auto uses flux first for writing, voltage first for reading. Pulse multipliers include RAMP.',
+        'Times: μs; delays: ns; angles: degrees. Ω_max is angular frequency. The π area is a reference, not guaranteed transfer. Each transition has its own effective peak Ω and nominal sin² pulse duration; the two mapping pulses start together and the stage ends when both finish. Detailed pulse shapes can change peak, area, and transfer; durations are not automatically recalibrated. For each arm, enter the measured zero-field transition frequency and the effective two-photon mapping frequency, both in MHz; use auto for both to retain nominally resonant controls. The transition shifts by K times electric field squared. The mapping carrier stays fixed during each run, including tolerance variations. The same carrier applies to preparation, write and read pulses.\n\nLogical states: g/e for writing, h0/h1 for retrieval. Storage follows writing and precedes retrieval. GAP separates optical and exchange stages. Delay = field peak − flux peak; auto uses flux first for writing, field first for reading. T_TC and T_AC are the full flux and field pulse durations.',
     ),
     "Experimental tolerances": (
         (
@@ -238,9 +245,9 @@ SECTION_EQUATIONS = {
         (
             r"$\mathcal{H}=H/\hbar,\quad \dot\rho=-i[\mathcal{H},\rho]+\sum_k\left(L_k\rho L_k^\dagger-\frac{1}{2}\{L_k^\dagger L_k,\rho\}\right)$",
             r"$i\,\frac{d|\psi\rangle}{dt}=\mathcal{H}|\psi\rangle\quad\mathrm{(noiseless)},\qquad \Delta t_{\mathrm{internal}}\leq\Delta t_{\max}=\mathrm{MAX\_STEP}$",
-            r"$D=3\times3\times7$",
+            r"$D=2\times2\times6=24\quad\mathrm{(drive\ off)},\qquad D=3\times3\times6=54\quad\mathrm{(drive\ on)}$",
         ),
-        "The transmon has three states (g, e, f). The cavity has three Fock states (0, 1, 2). The atom has seven states (h0, h1, r0, r1, r2, loss, and the unwanted Rydberg state). "
+        "The transmon uses g and e, and the cavity uses Fock states 0 and 1. A nonzero e–f preparation drive adds transmon f and cavity state 2. The atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
         "The Hamiltonian ℋ is in rad/μs. Collapse rates are in 1/μs. Compare solver steps when checking numerical convergence.",
     ),
 }
@@ -947,7 +954,7 @@ class ParameterPanel:
             f"AC {d['atom_swap_frequency_MHz']:.5g} MHz.\n"
             f"Rounded pulse durations: TC {d['transmon_pulse_duration_us']:.5g} us; "
             f"AC {d['atom_pulse_duration_us']:.5g} us.\n"
-            f"Voltage minus flux peak delay: write {d['write_pulse_delay_ns']:+.5g} ns; "
+            f"Field minus flux peak delay: write {d['write_pulse_delay_ns']:+.5g} ns; "
             f"read {d['read_pulse_delay_ns']:+.5g} ns.")
 
     def config(self):

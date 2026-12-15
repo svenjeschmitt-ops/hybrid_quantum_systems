@@ -74,11 +74,14 @@ def study_points(config, study, ratios=None, atomic_couplings=None, protocols=No
                     'CONSTANT_FLUX': constant_flux, 'CONSTANT_FIELD': constant_field,
                     'COUPLING_SWITCH_MODE': switch,
                 }
+                # Durations follow the swap time 1/(4 g), so each scale keeps its meaning across couplings.
+                tc_reference = strengths['transmon_coupling_MHz']/(ratio*ga)
+                ac_reference = strengths['atom_coupling_MHz']/ga
                 for scale in scales:
                     c = validate({
                         **base, **controls, 'DIRECT_COUPLING': 1, 'G_TC_MHZ': ratio*ga, 'G_AC_MHZ': ga,
-                        'TC_PULSE_SCALE': base['TC_PULSE_SCALE']*scale,
-                        'AC_PULSE_SCALE': base['AC_PULSE_SCALE']*scale,
+                        'TC_PULSE_DURATION_NS': base['TC_PULSE_DURATION_NS']*scale*tc_reference,
+                        'AC_PULSE_DURATION_NS': base['AC_PULSE_DURATION_NS']*scale*ac_reference,
                         'SIM_HOLD_SCALE': base['SIM_HOLD_SCALE']*scale,
                     })
                     if protocol == 'simultaneous':
@@ -180,12 +183,12 @@ def pulse_search_space(config, protocol):
         if not c['CONSTANT_FLUX']:
             phi = c['PHI_SWAP']
             bounds['PHI_SWAP'] = (max(0., phi - .015), min(.5, phi + .015))
-            bounds['TC_PULSE_SCALE'] = (.5*c['TC_PULSE_SCALE'], 1.5*c['TC_PULSE_SCALE'])
+            bounds['TC_PULSE_DURATION_NS'] = (.5*c['TC_PULSE_DURATION_NS'], 1.5*c['TC_PULSE_DURATION_NS'])
         if not c['CONSTANT_FIELD']:
-            voltage = c['V_SWAP']
-            excursion = max(.025, .1*abs(voltage))
-            bounds['V_SWAP'] = (voltage - excursion, voltage + excursion)
-            bounds['AC_PULSE_SCALE'] = (.5*c['AC_PULSE_SCALE'], 1.5*c['AC_PULSE_SCALE'])
+            field = c['E_SWAP']
+            excursion = max(.25, .1*abs(field))
+            bounds['E_SWAP'] = (field - excursion, field + excursion)
+            bounds['AC_PULSE_DURATION_NS'] = (.5*c['AC_PULSE_DURATION_NS'], 1.5*c['AC_PULSE_DURATION_NS'])
         if not c['CONSTANT_FLUX'] and not c['CONSTANT_FIELD']:
             nominal = derived(c)
             delay_range = 500 * (nominal['transmon_pulse_duration_us'] + nominal['atom_pulse_duration_us'])

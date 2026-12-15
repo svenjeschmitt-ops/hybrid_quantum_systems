@@ -9,7 +9,7 @@ import simulation_stop as stopping
 import tolerance_bands
 import qutip as qt
 
-from hybrid_settings import validate, coupling_strengths, resonant_flux, resonant_field, calculated_swap_field, calculated_transmon_frequency
+from hybrid_settings import validate, coupling_strengths, resonant_flux, resonant_field, calculated_swap_field, calculated_transmon_frequency, write_mapping_arms
 from simulation_output import trace, write_report, real_probability
 from atomic_model import AtomicModel
 
@@ -30,7 +30,6 @@ def resonance_settings(settings):
     return dict(interaction_flux=phi, interaction_field_V_per_cm=field,
                 transmon_detuning_MHz=dt, atom_detuning_MHz=da,
                 on_resonance=bool(abs(dt)<1e-8 and abs(da)<1e-8),
-                interaction_voltage_V=c['GAP_CM']*(field-c['STRAY_FIELD']),
                 g_TC_rad_per_us=gt, g_AC_rad_per_us=ga,
                 reference_hold_us=np.pi/np.hypot(gt, ga),
                 ideal_transfer_limit=4*(gt*ga/(gt*gt+ga*ga))**2)
@@ -44,9 +43,7 @@ def model(b, include_storage=True, direction="write"):
     info = resonance_settings(c)
     constant_flux = bool(c['CONSTANT_FLUX'])
     constant_field = bool(c['CONSTANT_FIELD'])
-    ramp = 0.0 if constant_flux and constant_field else c['SIM_RAMP']
-    hold = c['SIM_HOLD_SCALE']*info['reference_hold_us']
-    duration = c['SIM_HOLD_SCALE']*(2*ramp+info['reference_hold_us'])
+    duration = hold = c['SIM_HOLD_SCALE']*info['reference_hold_us']
     prep = (0.0, b.T_OPT if direction == "write" else max(b.T_OPT, b.T_OPT_1))
     start = prep[1]+b.GAP
     end = start+duration
@@ -63,8 +60,8 @@ def model(b, include_storage=True, direction="write"):
             return info['interaction_field_V_per_cm']+b.TOLERANCE_OFFSETS['EFIELD']
         return b.E_PARK+(info['interaction_field_V_per_cm']-b.E_PARK)*b.shaped_window(t, start, end, 'voltage')+b.TOLERANCE_OFFSETS['EFIELD']
 
-    def voltage(t):
-        return c['V_SWAP'] if constant_field else b.GAP_CM*(field(t)-b.TOLERANCE_OFFSETS['EFIELD']-b.STRAY_FIELD)
+    def applied_field(t):
+        return field(t)-b.TOLERANCE_OFFSETS['EFIELD']
 
     def dt(t):
         return b.TWOPI*(b.transmon_frequency(flux(t))+b.TOLERANCE_OFFSETS['FT']-b.FC)
@@ -82,10 +79,10 @@ def model(b, include_storage=True, direction="write"):
     nominal_field = info['interaction_field_V_per_cm'] if constant_field else b.E_PARK
     terms = [*b.coupling_terms(field, info['g_TC_rad_per_us']), b.H_anharm,
              [b.n, b.cavity_error], [b.Nt, dt], [b.Pr0, d0], [b.Pr1, d1],
-             [b.Pwrong_base, dw], *b.extra_atomic_terms(field)]
+             [b.Pwrong_base, dw], *b.dressing_terms(field)]
     if direction == "write":
         terms.extend(b.transmon_drive_terms())
-    pulses = ([(0, prep), (0, (mapping[0], mapping[0]+b.T_OPT)), (1, (mapping[0], mapping[0]+b.T_OPT_1))] if direction == "write"
+    pulses = ([(0, prep), *zip((0, 1), write_mapping_arms(b._SETTINGS, mapping[0], b.T_OPT, b.T_OPT_1))] if direction == "write"
               else [(0, (0., b.T_OPT)), (1, (0., b.T_OPT_1)), (0, mapping)])
     h = qt.QobjEvo(terms)+b.optical_protocol(pulses, nominal_field)[0]
     points = [np.linspace(0, mapping[1], 1401), np.array([
@@ -94,7 +91,7 @@ def model(b, include_storage=True, direction="write"):
     if include_storage and b.STORAGE and direction == "write":
         points.append(np.linspace(mapping[1], finish, 301))
     # Retain hold_us as the scaled ideal reference for existing report consumers.
-    info.update(hold_us=hold, ramp_us=ramp, pulse_duration_us=duration,
+    info.update(hold_us=hold, pulse_duration_us=duration,
                 pulse_shape='constant' if constant_flux and constant_field else 'sin_squared', constant_flux=constant_flux,
                 constant_field=constant_field, continuous_resonance=constant_flux and constant_field and info['on_resonance'], mapping_end_us=mapping[1],
                 stages={'Preparation': prep, 'Simultaneous exchange': (start, end),
@@ -104,7 +101,7 @@ def model(b, include_storage=True, direction="write"):
         info['stages'] = {'Memory to Rydberg': prep, 'Simultaneous exchange': (start, end),
                           'Return atom to h0': mapping}
         info['storage_before_read_us'] = b.STORAGE if include_storage else 0.0
-    return h, np.unique(np.concatenate(points)), info, flux, voltage, field
+    return h, np.unique(np.concatenate(points)), info, flux, applied_field, field
 
 
 def collapse_channels(b, include_storage=True, direction="write"):
@@ -138,7 +135,9 @@ def simulate(b, alpha, beta, noisy=True, include_storage=True, storage_solver=No
             else:
                 initial = (-1j*h(0)*b.STORAGE).expm()*initial
     options = dict(store_states=True, atol=1e-11, rtol=1e-9, method='dop853',
-                   max_step=min(b.MAX_STEP, info['ramp_us']/4) if info['ramp_us'] else b.MAX_STEP, nsteps=100000)
+                   # Resolve the rounded exchange pulse; constant controls need no extra steps.
+                   max_step=(b.MAX_STEP if info['pulse_shape'] == 'constant'
+                             else min(b.MAX_STEP, info['pulse_duration_us']/256)), nsteps=100000)
     dynamics_times = times[times <= info['mapping_end_us']]
     if noisy:
         result = stopping.solve(qt.mesolve, h, initial.proj() if initial.isket else initial, dynamics_times, c_ops=collapse_channels(b, include_storage, direction), options=options)
@@ -232,17 +231,17 @@ def run(b, save=False, direction="write"):
                    **{k: v for k, v in info.items() if k != 'stages'})
     progress.update(.95, 'Building simultaneous resonance figure')
     print(f'Simultaneous resonance (nominal): constant flux={info["constant_flux"]}; constant field={info["constant_field"]}.', flush=True)
-    print(f"Interaction flux={info['interaction_flux']:.9g}; voltage={info['interaction_voltage_V']:.9g} V", flush=True)
+    print(f"Interaction flux={info['interaction_flux']:.9g}; field={info['interaction_field_V_per_cm']:.9g} V/cm", flush=True)
     print(f"g_TC/2pi={info['g_TC_rad_per_us']/b.TWOPI:.6g} MHz; g_AC/2pi={info['g_AC_rad_per_us']/b.TWOPI:.6g} MHz", flush=True)
     print(f"Exchange duration={info['pulse_duration_us']:.6g} us; ideal resonant transfer reference={info['ideal_transfer_limit']:.6f}", flush=True)
     print(f'Joint fidelity after mapping={fidelity[index]:.6f}; after storage={fidelity[-1]:.6f}' if writing else f'Joint fidelity after storage and readout={fidelity[-1]:.6f}', flush=True)
-    _, _, _, flux, voltage, field = model(b, direction=direction)
+    _, _, _, flux, applied_field, field = model(b, direction=direction)
     summary['multilevel_dynamics'] = b.multilevel_summary(states)
     traces = {
         'multilevel_populations': trace(times, **b.multilevel_metrics(states)),
         'populations': trace(times, **pops),
         'joint_fidelity': trace(times, fidelity=fidelity),
-        'controls': trace(times, flux=[flux(t) for t in times], voltage_V=[voltage(t) for t in times],
+        'controls': trace(times, flux=[flux(t) for t in times], field_V_per_cm=[applied_field(t) for t in times],
                           **({'transmon_ef_rabi_MHz': b.transmon_drive_envelope(times)} if writing else {})),
         'detunings_MHz': trace(times,
             transmon=[b.transmon_frequency(flux(t))-b.FC for t in times],
@@ -254,7 +253,7 @@ def run(b, save=False, direction="write"):
     fig = b.plt.figure(figsize=(12, 10), layout='constrained')
     grid = fig.add_gridspec(3, 2)
     control_axis = fig.add_subplot(grid[0, 0])
-    voltage_axis = control_axis.twinx()
+    field_axis = control_axis.twinx()
     detuning_axis = fig.add_subplot(grid[0, 1])
     population_axis = fig.add_subplot(grid[1, :])
     performance_axis = fig.add_subplot(grid[2, 0])
@@ -262,17 +261,17 @@ def run(b, save=False, direction="write"):
     x = np.linspace(0, info['mapping_end_us'], 2501)
     flux_line, = control_axis.plot(x, [flux(t) for t in x],
                                    color='tab:blue', label='Flux (left axis)')
-    voltage_line, = voltage_axis.plot(x, [voltage(t) for t in x],
+    field_line, = field_axis.plot(x, [applied_field(t) for t in x],
                                      color='tab:orange', linestyle='--',
-                                     label='Voltage (right axis)')
+                                     label='Field (right axis)')
     control_axis.set_ylabel('Flux / flux quantum', color='tab:blue')
-    voltage_axis.set_ylabel('Electrode voltage (V)', color='tab:orange')
+    field_axis.set_ylabel('Electric field (V/cm)', color='tab:orange')
     control_axis.tick_params(axis='y', colors='tab:blue')
-    voltage_axis.tick_params(axis='y', colors='tab:orange')
+    field_axis.tick_params(axis='y', colors='tab:orange')
     control_axis.spines['left'].set_color('tab:blue')
-    voltage_axis.spines['right'].set_color('tab:orange')
-    control_axis.set_title('Flux and voltage control')
-    voltage_axis.legend(handles=[flux_line, voltage_line], loc='upper center',
+    field_axis.spines['right'].set_color('tab:orange')
+    control_axis.set_title('Flux and electric-field control')
+    field_axis.legend(handles=[flux_line, field_line], loc='upper center',
                         bbox_to_anchor=(.5, .88), ncol=2, fontsize=8, framealpha=1)
     detuning_axis.plot(x, [b.transmon_frequency(flux(t))-b.FC for t in x],
                        color='tab:blue', label='Transmon')

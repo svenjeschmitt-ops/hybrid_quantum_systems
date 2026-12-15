@@ -37,17 +37,10 @@ FIELDS = [
 ("Coupling parameters","G_TC_MHZ","Transmon-cavity coupling g_TC / (2 pi)","MHz",11.023791568183459,"positive"),
 ("Coupling parameters","G_AC_MHZ","Atom-cavity coupling g_AC / (2 pi)","MHz",10.236358418015183,"positive"),
 ("Atom and electrodes","F_A_ZERO","Zero-field Rydberg transition","MHz",5150.0,"positive"),
-("Atom and electrodes","F_R12_ZERO","r1 ↔ r2 transition at zero field","MHz",5150.0,"positive"),
-("Atom and electrodes","OPTICAL_TRANSITION_0","h0 ↔ r0 transition at zero field","MHz or auto","auto","optional_optical_frequency"),
-("Atom and electrodes","OPTICAL_TRANSITION_1","h1 ↔ r1 transition at zero field","MHz or auto","auto","optional_optical_frequency"),
 ("Atom and electrodes","K_R0","Lower Rydberg Stark coefficient","MHz/(V/cm)^2",-2.0,"free"),
 ("Atom and electrodes","K_R1","Upper Rydberg Stark coefficient","MHz/(V/cm)^2",-12.0,"free"),
-("Atom and electrodes","K_R2","Higher Rydberg Stark coefficient","MHz/(V/cm)^2",-22.0,"free"),
-("Atom and electrodes","REL_R12_DIPOLE","r1 ↔ r2 coupling relative to r0 ↔ r1","dimensionless",1.0,"nonnegative"),
 ("Atom and electrodes","K_WRONG","Unwanted-level Stark coefficient","MHz/(V/cm)^2",-2.0,"free"),
-("Atom and electrodes","GAP_CM","Electrode separation","cm",0.10,"positive"),
-("Atom and electrodes","STRAY_FIELD","Static stray electric field","V/cm",0.20,"free"),
-("Atom and electrodes","V_SWAP","Applied voltage at pulse peak","V",0.3923668021130249,"free"),
+("Atom and electrodes","E_SWAP","Total electric field at pulse peak","V/cm",4.123668021130249,"free"),
 ("Atom and electrodes","CONSTANT_FIELD","Hold electric field constant at entered voltage","",0,"boolean"),
 ("Atom and electrodes","IMMEDIATE_CONSTANT_FIELD_READ","Start readout flux pulse immediately after optical preparation","",0,"boolean"),
 ("Atom and electrodes","IMMEDIATE_CONSTANT_FIELD_WRITE","Start write optical mapping immediately after flux pulse","",0,"boolean"),
@@ -55,23 +48,30 @@ FIELDS = [
 ("Atom and electrodes","E_PARK","Parked total electric field","V/cm",0.0,"free"),
 ("Atom and electrodes","F_WRONG_SPLIT","Unwanted-level frequency separation","MHz",1320.0,"free"),
 ("Atom and electrodes","REL_WRONG_DIPOLE","Relative unwanted optical amplitude","dimensionless",1.0,"nonnegative"),
+("Microwave dressing","DRESS_ENABLED","Continuous microwave dressing of a Rydberg level","",0,"boolean"),
+("Microwave dressing","DRESS_UPPER","Dress r1 instead of r0","",0,"boolean"),
+("Microwave dressing","DRESS_DIRECT","Drive r0 <-> r1 directly (no auxiliary level)","",0,"boolean"),
+("Microwave dressing","DRESS_RABI_MHZ","Dressing Rabi frequency Omega / 2pi","MHz",0.0,"nonnegative"),
+("Microwave dressing","DRESS_FREQ_MHZ","Dressing microwave frequency","MHz",1000.0,"positive"),
+("Microwave dressing","DRESS_SPLIT_MHZ","Auxiliary level minus dressed level at zero field","MHz",1100.0,"free"),
+("Microwave dressing","K_DRESS","Auxiliary-level Stark coefficient","MHz/(V/cm)^2",0.0,"free"),
+("Microwave dressing","TAU_DRESS","Auxiliary-level lifetime","us",100.0,"positive"),
 ("Loss and coherence","T1_T","Transmon relaxation time","us",100.0,"positive"),
 ("Loss and coherence","TPHI_T","Transmon PURE dephasing time","us",150.0,"positive"),
 ("Loss and coherence","T1_C","Cavity photon-number lifetime","us",200.0,"positive"),
 ("Loss and coherence","TAU_R0","Lower Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TAU_R1","Upper Rydberg lifetime","us",100.0,"positive"),
-("Loss and coherence","TAU_R2","Higher Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TAU_WRONG","Unwanted Rydberg lifetime","us",100.0,"positive"),
 ("Loss and coherence","TPHI_R","Rydberg-pair pure dephasing time","us",100.0,"positive"),
 ("Loss and coherence","TPHI_H","Hyperfine pure dephasing time","us",100000.0,"positive"),
 ("Pulses and input state","OMEGA","h0 ↔ r0 peak Rabi frequency / 2pi","MHz",100.0,"positive"),
 ("Pulses and input state","OMEGA_1","h1 ↔ r1 peak Rabi frequency / 2pi","MHz",100.0,"positive"),
-("Pulses and input state","OPTICAL_MAPPING_0","h0 ↔ r0 effective mapping frequency","MHz or auto","auto","optional_optical_frequency"),
-("Pulses and input state","OPTICAL_MAPPING_1","h1 ↔ r1 effective mapping frequency","MHz or auto","auto","optional_optical_frequency"),
+("Pulses and input state","OPTICAL_DETUNING_0","h0 ↔ r0 laser detuning at mapping field","MHz",0.0,"free"),
+("Pulses and input state","OPTICAL_DETUNING_1","h1 ↔ r1 laser detuning at mapping field","MHz",0.0,"free"),
+("Pulses and input state","WRITE_MAPPING_END_ALIGNED","Write mapping: delay the shorter optical arm so both arms end together","",0,"boolean"),
 ("Pulses and input state","PULSE_SHAPES","Detailed pulse shapes","", "{}", "pulse_shapes"),
-("Pulses and input state","RAMP","Extra duration per pulse half","us",0.0005,"positive"),
-("Pulses and input state","TC_PULSE_SCALE","Transmon pulse duration multiplier","dimensionless",9.664304506350172,"positive"),
-("Pulses and input state","AC_PULSE_SCALE","Atomic pulse duration multiplier","dimensionless",3.3585450169623496,"positive"),
+("Pulses and input state","TC_PULSE_DURATION_NS","Transmon flux pulse duration","ns",228.83355418272745,"positive"),
+("Pulses and input state","AC_PULSE_DURATION_NS","Atomic electric-field pulse duration","ns",85.38344293015909,"positive"),
 ("Pulses and input state","WRITE_PULSE_DELAY_NS","Write pulse delay (transmon to atom)","ns or auto","auto","optional_delay"),
 ("Pulses and input state","READ_PULSE_DELAY_NS","Read pulse delay (atom to transmon)","ns or auto","auto","optional_delay"),
 ("Pulses and input state","GAP","Delay between operations","us",0.01,"nonnegative"),
@@ -83,8 +83,7 @@ FIELDS = [
 ("Experimental tolerances","FA_TOL","Atomic transition frequency tolerance (+/-)","MHz",0.0,"nonnegative"),
 ("Experimental tolerances","FLUX_TOL","Applied flux tolerance (+/-)","Phi/Phi0",0.0,"nonnegative"),
 ("Experimental tolerances","EFIELD_TOL","Total electric field tolerance (+/-)","V/cm",0.0,"nonnegative"),
-("Simultaneous resonance","SIM_HOLD_SCALE","Simultaneous pulse duration multiplier","dimensionless",1.0,"positive"),
-("Simultaneous resonance","SIM_RAMP","Simultaneous pulse ramp reference","us",0.0005,"positive"),
+("Simultaneous resonance","SIM_HOLD_SCALE","Simultaneous pulse duration in units of the ideal exchange time","dimensionless",1.0,"positive"),
 ("Numerics","MAX_STEP","Maximum solver time step","us",0.0005,"positive"),
 ]
 DEFAULTS = {key: default for _,key,_,_,default,_ in FIELDS}
@@ -168,8 +167,101 @@ def calculated_transmon_frequency(config, phi):
 
 
 def calculated_swap_field(config):
-    """Total field produced by the applied swap voltage and stray field."""
-    return config["V_SWAP"] / config["GAP_CM"] + config["STRAY_FIELD"]
+    """Total electric field at the atom at the pulse peak."""
+    return config["E_SWAP"]
+
+
+# Former electrode description: E = V/GAP_CM + STRAY_FIELD with these defaults.
+LEGACY_GAP_CM = 0.10
+LEGACY_STRAY_FIELD = 0.20
+
+
+def migrate_legacy_electrodes(values):
+    """Convert saved V_SWAP/GAP_CM/STRAY_FIELD to the total swap field E_SWAP."""
+    if not {"V_SWAP", "GAP_CM", "STRAY_FIELD"} & set(values):
+        return values
+    values = dict(values)
+    voltage = values.pop("V_SWAP", None)
+    gap = values.pop("GAP_CM", LEGACY_GAP_CM)
+    stray = values.pop("STRAY_FIELD", LEGACY_STRAY_FIELD)
+    if voltage is not None and "E_SWAP" not in values:
+        try:
+            gap, stray, voltage = float(gap), float(stray), float(voltage)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid legacy electrode voltage, gap or stray field.") from None
+        if not gap > 0 or not all(map(math.isfinite, (gap, stray, voltage))):
+            raise ValueError("Invalid legacy electrode voltage, gap or stray field.")
+        values["E_SWAP"] = voltage / gap + stray
+    return values
+
+
+# Former pulse timing: duration = scale*(2*RAMP + 1/(4 g)), in us, with these defaults.
+LEGACY_PULSE_TIMING = {"RAMP": 0.0005, "TC_PULSE_SCALE": 9.664304506350172,
+                       "AC_PULSE_SCALE": 3.3585450169623496, "SIM_RAMP": 0.0005}
+
+
+def _legacy_number(value, label):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid legacy {label}.") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"Invalid legacy {label}.")
+    return value
+
+
+def simultaneous_reference_hold_us(config):
+    """Ideal simultaneous exchange time pi/sqrt(g_TC^2+g_AC^2) at the interaction point."""
+    phi = config["PHI_SWAP"] if config["CONSTANT_FLUX"] else resonant_flux(config)
+    field = calculated_swap_field(config) if config["CONSTANT_FIELD"] else resonant_field(config)
+    rates = coupling_strengths(dict(config, PHI_SWAP=phi), field=field)
+    return 1/(2*math.hypot(rates["transmon_coupling_MHz"], rates["atom_coupling_MHz"]))
+
+
+def migrate_legacy_pulse_timing(config, legacy, explicit, couplings):
+    """Convert saved pulse multipliers and ramps into the equivalent durations."""
+    if {"RAMP", "TC_PULSE_SCALE", "AC_PULSE_SCALE"} & set(legacy):
+        ramp = _legacy_number(legacy.get("RAMP", LEGACY_PULSE_TIMING["RAMP"]), "pulse ramp")
+        for key, coupling in (("TC", "transmon_coupling_MHz"), ("AC", "atom_coupling_MHz")):
+            if f"{key}_PULSE_DURATION_NS" in explicit:
+                continue
+            scale = _legacy_number(legacy.get(f"{key}_PULSE_SCALE", LEGACY_PULSE_TIMING[f"{key}_PULSE_SCALE"]),
+                                   "pulse duration multiplier")
+            config[f"{key}_PULSE_DURATION_NS"] = 1000*scale*(2*ramp + 1/(4*couplings[coupling]))
+    if "SIM_RAMP" in legacy:
+        ramp = _legacy_number(legacy["SIM_RAMP"], "simultaneous ramp")
+        if not (config["CONSTANT_FLUX"] and config["CONSTANT_FIELD"]):
+            try:
+                hold = simultaneous_reference_hold_us(config)
+            except ValueError:
+                return  # No simultaneous resonance exists; the scale is never used.
+            config["SIM_HOLD_SCALE"] *= (2*ramp + hold)/hold
+
+
+def migrate_legacy_optics(config, legacy):
+    """Convert legacy (transition, mapping) frequency pairs to laser detunings.
+
+    The old carrier was mapping - transition - K_r E^2 relative to the
+    field-shifted atomic line; it is evaluated at the field where the
+    optical pulses run (the effective park field).
+    """
+    def is_auto(value):
+        return value is None or str(value).strip().lower() in ("auto", "none")
+    field = effective_controls(config)["E_PARK"]
+    for arm, (transition, mapping) in legacy.items():
+        if is_auto(transition) and is_auto(mapping):
+            continue
+        if is_auto(transition) != is_auto(mapping):
+            raise ValueError(f"Legacy optical arm {arm} needs both the zero-field transition and mapping "
+                             "frequencies, or both set to auto.")
+        try:
+            transition, mapping = float(transition), float(mapping)
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid legacy optical frequency for arm {arm}.") from None
+        if not (math.isfinite(transition) and math.isfinite(mapping)):
+            raise ValueError(f"Invalid legacy optical frequency for arm {arm}.")
+        stark = config["K_R0" if arm == 0 else "K_R1"]
+        config[f"OPTICAL_DETUNING_{arm}"] += mapping - transition - stark*field**2
 
 
 def validate(values):
@@ -190,8 +282,10 @@ def validate(values):
     if "N_01" in values:
         raise ValueError("N_01 is now calculated from the effective Josephson energy at "
                          "the swap flux and EC. Remove N_01 from saved settings.")
-    # Migrate the former shared delay without overwriting explicit new values.
-    values = dict(values)
+    values = migrate_legacy_electrodes(dict(values))
+    legacy_timing = {key: values.pop(key) for key in LEGACY_PULSE_TIMING if key in values}
+    for key in ("F_R12_ZERO", "K_R2", "REL_R12_DIPOLE", "TAU_R2"):
+        values.pop(key, None)  # The r2 state was removed from the model.
     if values.pop("CAVITY_TRANSITIONS_MHZ", None):
         warnings.warn("Saved cavity transition overrides were removed. All cavity transitions now use FC.",
                       UserWarning, stacklevel=2)
@@ -201,8 +295,8 @@ def validate(values):
         raise ValueError("Invalid legacy cavity level count.") from None
     if not legacy_nc.is_integer() or legacy_nc < 2:
         raise ValueError("Invalid legacy cavity level count.")
-    if legacy_nc != 3:
-        warnings.warn("The cavity now uses exactly three Fock states (0, 1, 2).",
+    if legacy_nc not in (2, 3):
+        warnings.warn("Legacy NC is ignored. The cavity uses two Fock states, or three with an active e-f preparation drive.",
                       UserWarning, stacklevel=2)
     has_legacy_switch = 'SWITCH_DESTINATION_COUPLING' in values
     legacy_switch = values.pop('SWITCH_DESTINATION_COUPLING', None)
@@ -217,6 +311,7 @@ def validate(values):
             warnings.warn('Legacy automatic coupling now uses manual start times; review both times.', UserWarning, stacklevel=2)
         values.setdefault('COUPLING_SWITCH_MODE', 'manual' if legacy_switch else 'always_on')
     if "PULSE_DELAY_NS" in values:
+        # Migrate the former shared delay without overwriting explicit new values.
         previous_delay = values.pop("PULSE_DELAY_NS")
         for key in PULSE_DELAY_KEYS:
             values.setdefault(key, previous_delay)
@@ -243,38 +338,25 @@ def validate(values):
         raise ValueError("OPTICAL_SCHEME has been removed; remove its nonempty configuration and set both effective optical frequencies before running.")
     if "OMEGA" in values and "OMEGA_1" not in values:
         values["OMEGA_1"] = values["OMEGA"]
-    # Preserve explicit legacy mapping carriers; do not silently discard auto-mode offsets.
-    for arm in (0, 1):
-        legacy_offset = values.pop(f"OPTICAL_DETUNING_{arm}", 0)
-        try:
-            legacy_offset = float(legacy_offset)
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid legacy optical offset for arm {arm}.") from None
-        if not math.isfinite(legacy_offset):
-            raise ValueError(f"Invalid legacy optical offset for arm {arm}.")
-        if legacy_offset:
-            mapping_key = f"OPTICAL_MAPPING_{arm}"
-            mapping = values.get(mapping_key)
-            if mapping is None or str(mapping).strip().lower() in ("auto", "none"):
-                raise ValueError(f"Legacy optical offset for arm {arm} requires explicit transition and mapping frequencies; enter them to preserve the intended carrier.")
-            try:
-                values[mapping_key] = float(mapping) + legacy_offset
-            except (TypeError, ValueError):
-                raise ValueError(f"Invalid mapping frequency for arm {arm}.") from None
+    # Former absolute optical frequencies: only mapping - transition mattered.
+    # Converted to OPTICAL_DETUNING_{arm} once the Stark parameters are known;
+    # an OPTICAL_DETUNING_{arm} saved with them was an extra carrier offset.
+    legacy_optics = {arm: (values.pop(f"OPTICAL_TRANSITION_{arm}", None), values.pop(f"OPTICAL_MAPPING_{arm}", None))
+                     for arm in (0, 1)}
     legacy_nt = values.pop("NT", 3)
     try:
         legacy_nt = float(legacy_nt)
     except (TypeError, ValueError):
         raise ValueError("Invalid legacy transmon level count.") from None
     if legacy_nt not in (2, 3):
-        raise ValueError("This model has exactly 3 transmon levels (g, e, f).")
+        raise ValueError("Invalid legacy transmon level count. Expected 2 or 3.")
     legacy_levels = values.pop("RYDBERG_MANIFOLD", [])
     try:
         legacy_levels = json.loads(legacy_levels) if isinstance(legacy_levels, str) else legacy_levels
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid legacy Rydberg manifold.") from exc
     if legacy_levels != []:
-        raise ValueError("Additional Rydberg levels configured through RYDBERG_MANIFOLD are unsupported. Remove RYDBERG_MANIFOLD and use the built-in r2 controls.")
+        raise ValueError("Additional Rydberg levels configured through RYDBERG_MANIFOLD are unsupported. Remove RYDBERG_MANIFOLD.")
     unknown = set(values) - set(DEFAULTS)
     if unknown:
         raise ValueError("Unknown settings: " + ", ".join(sorted(unknown)))
@@ -293,7 +375,7 @@ def validate(values):
         if rule == "pulse_shapes":
             config[key] = json.dumps(parse_shapes(config[key]), sort_keys=True)
             continue
-        if rule in ("optional_delay", "optional_optical_frequency", "optional_nonnegative") and (config[key] is None or str(config[key]).strip().lower() in ("auto", "none")):
+        if rule in ("optional_delay", "optional_nonnegative") and (config[key] is None or str(config[key]).strip().lower() in ("auto", "none")):
             config[key] = None
             continue
         try:
@@ -302,7 +384,7 @@ def validate(values):
             raise ValueError(label + " must be a number.") from None
         if not math.isfinite(value):
             raise ValueError(label + " must be finite.")
-        if rule in ("positive", "optional_optical_frequency") and value <= 0:
+        if rule == "positive" and value <= 0:
             raise ValueError(label + " must be greater than zero.")
         if rule in ("nonnegative", "optional_nonnegative") and value < 0:
             raise ValueError(label + " cannot be negative.")
@@ -311,15 +393,13 @@ def validate(values):
                 raise ValueError(label + " must be 0 (calculated) or 1 (manual).")
             value = int(value)
         config[key] = value
-    for arm in (0, 1):
-        transition = config[f"OPTICAL_TRANSITION_{arm}"]
-        mapping = config[f"OPTICAL_MAPPING_{arm}"]
-        if (transition is None) != (mapping is None):
-            raise ValueError(f"For optical arm {arm}, enter both the zero-field transition and mapping frequencies, or set both to auto.")
+    migrate_legacy_optics(config, legacy_optics)
     if not 0 <= config["ASYMMETRY"] < 1:
         raise ValueError("SQUID asymmetry must be between 0 (inclusive) and 1 (exclusive).")
     if config["BETA"] > 1:
         raise ValueError("Capacitive participation beta must be at most 1.")
+    if config["DRESS_ENABLED"] and not config["DRESS_DIRECT"] and config["DRESS_SPLIT_MHZ"] == 0:
+        raise ValueError("The auxiliary dressing level must differ in energy from the dressed level.")
     if not -1 <= config["DIPOLE_ALIGNMENT"] <= 1:
         raise ValueError("Dipole-field alignment cos(theta) must be between -1 and 1.")
     if not 0 <= config["INPUT_THETA"] <= 180:
@@ -337,8 +417,8 @@ def validate(values):
     for label, value in couplings.items():
         if not math.isfinite(value) or value <= 0:
             raise ValueError(label + " must be finite and greater than zero for swap timing.")
-    if not math.isfinite(config["REL_R12_DIPOLE"] * couplings["atom_coupling_MHz"]):
-        raise ValueError("The r1 ↔ r2 cavity coupling must be finite.")
+    if legacy_timing:
+        migrate_legacy_pulse_timing(config, legacy_timing, values, couplings)
     return config
 
 
@@ -454,16 +534,30 @@ def constant_field_intervals(config, start, transmon_duration, direction):
     return tc, ac, max(tc[1], ac[1]) + config['GAP']
 
 
+def write_mapping_arms(config, start, optical0, optical1):
+    """Write-mapping intervals of the h0-r0 and h1-r1 arms.
+
+    By default both arms start together. With WRITE_MAPPING_END_ALIGNED the
+    shorter arm is delayed so both end together: the time reverse of the
+    readout, whose arms start together. With an always-on atom-cavity
+    coupling this keeps the h0-r0 arm from mapping r0 while the photon is
+    still being absorbed.
+    """
+    if config.get("WRITE_MAPPING_END_ALIGNED", 0):
+        end = start + max(optical0, optical1)
+        return (end-optical0, end), (end-optical1, end)
+    return (start, start+optical0), (start, start+optical1)
+
+
 def derived(config):
     c=effective_controls(validate(config))
     couplings=coupling_strengths(c)
     operating_point=transmon_operating_point(c)
     park_frequency = calculated_transmon_frequency(c, c["PHI_PARK"])
     swap_field = calculated_swap_field(c)
-    swap_voltage = c["V_SWAP"]
     swap_flux = c["PHI_SWAP"]
-    tc_duration = c["TC_PULSE_SCALE"]*(2*c["RAMP"]+1/(4*couplings["transmon_coupling_MHz"]))
-    ac_duration = c["AC_PULSE_SCALE"]*(2*c["RAMP"]+1/(4*couplings["atom_coupling_MHz"]))
+    tc_duration = c["TC_PULSE_DURATION_NS"]/1000
+    ac_duration = c["AC_PULSE_DURATION_NS"]/1000
     delays = {}
     for direction in ("write", "read"):
         tc, ac = pulse_intervals(c, 0., tc_duration, ac_duration, direction)
@@ -475,24 +569,41 @@ def derived(config):
         "transmon_park_frequency_MHz": park_frequency,
         "transmon_ef_drive_frequency_MHz": park_frequency - c["EC"],
         "swap_field_V_per_cm": swap_field,
-        "swap_voltage_V": swap_voltage,
         "swap_flux": swap_flux,
         "transmon_swap_detuning_MHz": (
             operating_point["transmon_interaction_frequency_MHz"] - c["FC"]),
         "atom_swap_detuning_MHz": float(AtomicModel(c).transition(swap_field))-c["FC"],
-        "park_voltage_V": c["GAP_CM"]*(c["E_PARK"]-c["STRAY_FIELD"]),
-        "optical_detuning_0_MHz": optical_detuning(c, 0, c["E_PARK"]),
-        "optical_detuning_1_MHz": optical_detuning(c, 1, c["E_PARK"]),
+        "optical_detuning_0_MHz": optical_detuning(c, 0),
+        "optical_detuning_1_MHz": optical_detuning(c, 1),
         "optical_pi_pulse_us": 1/c["OMEGA"],
         "optical_pi_pulse_1_us": 1/c["OMEGA_1"],
         "transmon_swap_frequency_MHz": 2*couplings["transmon_coupling_MHz"],
         "atom_swap_frequency_MHz": 2*couplings["atom_coupling_MHz"],
         "transmon_swap_hold_us": 1/(4*couplings["transmon_coupling_MHz"]),
         "atom_swap_hold_us": 1/(4*couplings["atom_coupling_MHz"]),
-        "transmon_pulse_duration_us": c["TC_PULSE_SCALE"] * (2*c["RAMP"] + 1/(4*couplings["transmon_coupling_MHz"])),
-        "atom_pulse_duration_us": c["AC_PULSE_SCALE"] * (2*c["RAMP"] + 1/(4*couplings["atom_coupling_MHz"])),
+        "transmon_pulse_duration_us": tc_duration,
+        "atom_pulse_duration_us": ac_duration,
         "cavity_Q": 2*math.pi*c["FC"]*c["T1_C"],
+        **dressing_diagnostics(c, swap_field),
     }
+
+
+def dressing_diagnostics(config, field):
+    """Dressing shift, admixture and DC-field sensitivity at the swap field."""
+    atom = AtomicModel(config)
+    step = 1e-4
+    slope = float(atom.transition(field+step)-atom.transition(field-step))/(2*step)
+    curvature = float(atom.transition(field+step)-2*atom.transition(field)
+                      + atom.transition(field-step))/step**2
+    result = {"atom_field_slope_MHz_per_V_per_cm": slope,
+              "atom_field_curvature_MHz_per_V2_per_cm2": curvature}
+    if atom.dressed:
+        result.update({
+            "dressing_detuning_MHz": float(atom.dressing_detuning(field)),
+            "dressing_shift_MHz": float(atom.dressing_shift(field)),
+            "dressing_admixture": float(atom.dressing_admixture(field)),
+        })
+    return result
 
 
 def load(path):

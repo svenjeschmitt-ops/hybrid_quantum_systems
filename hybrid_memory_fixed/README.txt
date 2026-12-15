@@ -1,24 +1,22 @@
 Simulation basis
 ================
-The simulation uses an anharmonic three-level transmon (g, e, f), one harmonic
-cavity mode, and seven atomic states (h0, h1, r0, r1, r2, loss, and one unwanted
-Rydberg state). The e-f frequency is approximately the flux-dependent g-e
-frequency minus EC (E_C/h in MHz). The oscillator ladder gives the f-to-e
-matrix element a factor of sqrt(2) in cavity exchange and relaxation.
+Standard logical transfers use two transmon levels (g and e), two cavity
+Fock states (|0> and |1>), and six atomic states (h0, h1, r0, r1, loss,
+and one unwanted Rydberg state). The joint Hilbert space has dimension 24.
+Microwave dressing (DRESS_ENABLED) adds a seventh atomic state, the auxiliary
+Rydberg level coupled to r0 or r1 by a continuous microwave; the dimension
+is then 28. Every Rydberg level (r0, r1, unwanted, auxiliary) decays to loss
+with its lifetime; r1 does not relax into r0.
+The SWAP and optical mapping terms conserve logical excitation number,
+and relaxation only removes excitations. Logical inputs stay in the zero-
+and one-excitation sectors.
 
-The cavity basis is fixed at |0>, |1>, and |2>. Cavity frequency (FC) sets
-every adjacent Fock transition. The transfer plots and numerical reports
-include the |2> population.
-Report peaks are maxima over the sampled times. The cavity has no direct drive.
-With the e-f drive off, the model's SWAP and optical mapping terms conserve
-logical excitation number, and relaxation only removes excitations. Logical
-inputs therefore stay in the zero- and one-excitation sectors.
-
-The second atomic cavity link connects |1,r1> to |0,r2>. Set F_R12_ZERO
-for its zero-field transition frequency, K_R2 for the r2 Stark coefficient,
-REL_R12_DIPOLE for the coupling ratio g12/g01, and TAU_R2 for the r2-to-r1
-decay time. These defaults are illustrative. The plots and reports include
-the r2 population.
+A nonzero e-f preparation drive restores transmon f and cavity |2>, and
+the plots and reports include their populations. The e-f frequency is
+approximately the flux-dependent g-e frequency minus EC (E_C/h in MHz).
+The oscillator ladder gives the f-to-e matrix element a factor of sqrt(2)
+in cavity exchange and relaxation. Cavity frequency (FC) sets each adjacent
+Fock transition. Report peaks are maxima over the sampled times.
 
 In Cavity & transmon, set the write preparation e ↔ f Rabi frequency (OMEGA_EF
 in JSON, in MHz) to enable the selective microwave drive. Its sin-squared
@@ -29,8 +27,9 @@ To see the excitation from an initially excited transmon, set INPUT_THETA
 to 180 degrees and run Transmon to atom. The transfer plots and reports show
 the f population as leakage from the logical g/e subspace.
 
-OMEGA_EF defaults to zero. Legacy NT=2 or NT=3 settings with an empty
-RYDBERG_MANIFOLD load into the transmon and atomic basis described above.
+OMEGA_EF defaults to zero. Saved NC and NT values of 2 or 3 load without
+changing basis selection. The e-f preparation drive controls the basis size.
+Saved F_R12_ZERO, K_R2, REL_R12_DIPOLE, and TAU_R2 entries are ignored.
 
 Previous workflow notes and original six-state calibration follow.
 ----------------------------------------------------------------

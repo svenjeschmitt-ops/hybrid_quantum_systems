@@ -16,12 +16,11 @@ def enabled(config):
 
 def controls(b, times, mode, source):
     if mode == 'write':
-        flux, voltage = b.flux, b.electrode_voltage
+        flux, applied_field = b.flux, b.applied_field
     else:
-        _, _, _, flux, voltage = b.retrieval_model(source)
+        _, _, _, flux, applied_field = b.retrieval_model(source)
     phi = np.array([flux(t) for t in times])
-    field = np.array([voltage(t) / b.GAP_CM + b.STRAY_FIELD
-                      + b.TOLERANCE_OFFSETS['EFIELD'] for t in times])
+    field = np.array([applied_field(t) + b.TOLERANCE_OFFSETS['EFIELD'] for t in times])
     dc = b.TOLERANCE_OFFSETS['FC']
     return dict(flux=phi, field=field,
                 transmon_detuning=b.transmon_frequency(phi) + b.TOLERANCE_OFFSETS['FT'] - b.FC - dc,

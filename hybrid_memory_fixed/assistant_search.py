@@ -74,11 +74,31 @@ def constant_field_requested(question):
         r'(?:keep|hold).{0,30}(?:constant|fixed).{0,20}field', question, re.I))
 
 
+# Pulse-duration search range in units of the reference swap time 1/(4 g).
+DURATION_RANGE = (.4, 25.)
+# Former calibrated multipliers, used only to seed duration searches.
+SEED_SCALE = {'TC': 9.664304506350172, 'AC': 3.3585450169623496}
+
+
+def reference_pulse_ns(config, subsystem):
+    """Reference swap time 1/(4 g) in ns for subsystem 'TC' or 'AC'."""
+    rate = coupling_strengths(config)['transmon_coupling_MHz' if subsystem == 'TC' else 'atom_coupling_MHz']
+    return 1000/(4*rate)
+
+
+def duration_bounds(config, subsystem):
+    """Logarithmic duration bounds, always containing the entered duration."""
+    reference = reference_pulse_ns(config, subsystem)
+    entered = config[f'{subsystem}_PULSE_DURATION_NS']
+    return (math.log(min(DURATION_RANGE[0]*reference, entered)),
+            math.log(max(DURATION_RANGE[1]*reference, entered)))
+
+
 def locked_controls(config):
     """Constant entered controls are fixed across search trials, not just in time."""
     keys=[]
     if config['CONSTANT_FIELD']:
-        keys+=['CONSTANT_FIELD','V_SWAP','GAP_CM','STRAY_FIELD','E_PARK']
+        keys+=['CONSTANT_FIELD','E_SWAP','E_PARK']
     if config['CONSTANT_FLUX']:
         keys+=['CONSTANT_FLUX','PHI_SWAP','PHI_PARK']
     if config['CONSTANT_FLUX'] or config['CONSTANT_FIELD']:
@@ -91,7 +111,7 @@ def field_diagnostics(config):
         return None
     electric=calculated_swap_field(config)
     frequency=float(AtomicModel(config).transition(electric))
-    return dict(field_V_per_cm=electric,voltage_V=config['V_SWAP'],
+    return dict(field_V_per_cm=electric,
                 atomic_transition_MHz=frequency,cavity_MHz=config['FC'],
                 atomic_detuning_MHz=frequency-config['FC'])
 
@@ -119,19 +139,17 @@ def physical_search_space(c, mode, vary_cavity=False, vary_rydberg=False):
         add('F_A_ZERO', -200., 200.)
     if mode.startswith('Simultaneous cavity resonance:'):
         add('SIM_HOLD_SCALE', .4, 2.5, True)
-        if not (c['CONSTANT_FLUX'] and c['CONSTANT_FIELD']):
-            add('SIM_RAMP', c['SIM_RAMP']*.2, c['SIM_RAMP']*5, True)
     else:
         if not c['CONSTANT_FLUX']:
             add('PHI_SWAP', 0. if vary_rydberg else max(0., c['PHI_SWAP']-.08),
                 .5 if vary_rydberg else min(.5, c['PHI_SWAP']+.08))
-        add('TC_PULSE_SCALE', .4, 25., True)
+        entries.append(('TC_PULSE_DURATION_NS', duration_bounds(c, 'TC'), True))
         if not c['CONSTANT_FIELD']:
             field = calculated_swap_field(c)
             low, high = (field-max(1.,abs(field)*.5), field+max(1.,abs(field)*.5))
             low, high = low+c['EFIELD_TOL'], high-c['EFIELD_TOL']
-            add('V_SWAP', c['GAP_CM']*(low-c['STRAY_FIELD']), c['GAP_CM']*(high-c['STRAY_FIELD']))
-        add('AC_PULSE_SCALE', .4, 25., True)
+            add('E_SWAP', low, high)
+        entries.append(('AC_PULSE_DURATION_NS', duration_bounds(c, 'AC'), True))
     if not mode.startswith('Simultaneous cavity resonance:'):
         timing = derived(c)
         for key in active_delay_keys(mode):
@@ -173,17 +191,17 @@ def physical_search_space(c, mode, vary_cavity=False, vary_rydberg=False):
         except ValueError:
             seed['PHI_SWAP'] = 0. if c['FC'] > calculated_transmon_frequency(c, 0) else .5
     seeds = [encode(c), encode(seed)]
-    if vary_rydberg and 'V_SWAP' in keys:
-        voltage_bounds = bounds[keys.index('V_SWAP')]
+    if vary_rydberg and 'E_SWAP' in keys:
+        field_bounds = bounds[keys.index('E_SWAP')]
         for fraction in (.15, .5, .85):
-            trial = dict(seed, V_SWAP=voltage_bounds[0]+fraction*(voltage_bounds[1]-voltage_bounds[0]))
+            trial = dict(seed, E_SWAP=field_bounds[0]+fraction*(field_bounds[1]-field_bounds[0]))
             trial['F_A_ZERO'] = max(1., trial['FC']-(c['K_R1']-c['K_R0'])*calculated_swap_field(trial)**2)
             seeds.append(encode(trial))
     return keys, bounds, encode(c), seeds, decode
 
 
 def search_space(config, mode, vary_cavity=False, tc_coupling_bounds=None):
-    """Peak detunings and log durations avoid ill-scaled flux/voltage coordinates."""
+    """Peak detunings and log durations avoid ill-scaled flux/field coordinates."""
     import numpy as np
     c = validate(config)
     if tc_coupling_bounds is not None:
@@ -261,11 +279,8 @@ def search_space(config, mode, vary_cavity=False, tc_coupling_bounds=None):
         bounds = [(math.log(.4), math.log(2.5)),
                   (math.log(c['OMEGA']*.5), math.log(c['OMEGA']*2)),
                   (math.log(c['OMEGA_1']*.5), math.log(c['OMEGA_1']*2)), (0, max(.03, c['GAP']*2))]
-        if not (c['CONSTANT_FLUX'] and c['CONSTANT_FIELD']):
-            keys.append('SIM_RAMP')
-            bounds.append((math.log(c['SIM_RAMP']*.2), math.log(c['SIM_RAMP']*5)))
         seed=dict(c)
-        linear={'GAP','PHI_SWAP','V_SWAP'}
+        linear={'GAP','PHI_SWAP','E_SWAP'}
         def encode(values):
             x=np.array([values[key] if key in linear else math.log(values[key]) for key in keys])
             return np.clip(x,[a for a,b in bounds],[b for a,b in bounds])
@@ -289,27 +304,27 @@ def search_space(config, mode, vary_cavity=False, tc_coupling_bounds=None):
         abound = (max(abound[0],c['F_A_ZERO']-c['FC']+1e-6),abound[1])
     if (not c['CONSTANT_FLUX'] and tbound[0]>=tbound[1]) or (not c['CONSTANT_FIELD'] and abound[0]>=abound[1]):
         return physical_search_space(c, mode, vary_cavity, vary_rydberg=True)
-    keys = ['PHI_SWAP','TC_PULSE_SCALE','V_SWAP','AC_PULSE_SCALE','GAP','OMEGA','OMEGA_1']
-    bounds = [tbound,(math.log(.4),math.log(25)),abound,(math.log(.4),math.log(25)),(0.,max(.03,c['GAP']*2)),(math.log(c['OMEGA']*.5),math.log(c['OMEGA']*2)),(math.log(c['OMEGA_1']*.5),math.log(c['OMEGA_1']*2))]
+    keys = ['PHI_SWAP','TC_PULSE_DURATION_NS','E_SWAP','AC_PULSE_DURATION_NS','GAP','OMEGA','OMEGA_1']
+    bounds = [tbound,duration_bounds(c,'TC'),abound,duration_bounds(c,'AC'),(0.,max(.03,c['GAP']*2)),(math.log(c['OMEGA']*.5),math.log(c['OMEGA']*2)),(math.log(c['OMEGA_1']*.5),math.log(c['OMEGA_1']*2))]
     def encode(values):
         return np.array([calculated_transmon_frequency(values,values['PHI_SWAP'])-values['FC'],
-                         math.log(values['TC_PULSE_SCALE']),
+                         math.log(values['TC_PULSE_DURATION_NS']),
                          values['F_A_ZERO']+stark*calculated_swap_field(values)**2-values['FC'],
-                         math.log(values['AC_PULSE_SCALE']), values['GAP'], math.log(values['OMEGA']), math.log(values['OMEGA_1'])])
+                         math.log(values['AC_PULSE_DURATION_NS']), values['GAP'], math.log(values['OMEGA']), math.log(values['OMEGA_1'])])
     def decode(x):
         phi = c['PHI_SWAP'] if c['CONSTANT_FLUX'] else resonant_flux(dict(c,FC=c['FC']+float(x[0])))
         field = calculated_swap_field(c) if c['CONSTANT_FIELD'] else math.sqrt((c['FC']+float(x[2])-c['F_A_ZERO'])/stark)
-        return validate(dict(c,PHI_SWAP=phi,TC_PULSE_SCALE=math.exp(x[1]),
-                             V_SWAP=c['V_SWAP'] if c['CONSTANT_FIELD'] else c['GAP_CM']*(field-c['STRAY_FIELD']),AC_PULSE_SCALE=math.exp(x[3]),GAP=float(x[4]),OMEGA=math.exp(x[5]),OMEGA_1=math.exp(x[6])))
+        return validate(dict(c,PHI_SWAP=phi,TC_PULSE_DURATION_NS=math.exp(x[1]),
+                             E_SWAP=field,AC_PULSE_DURATION_NS=math.exp(x[3]),GAP=float(x[4]),OMEGA=math.exp(x[5]),OMEGA_1=math.exp(x[6])))
     def clip(x):
         return np.clip(x,[a for a,b in bounds],[b for a,b in bounds])
     old = derived(DEFAULTS)
     seed = np.array([old['transmon_swap_detuning_MHz'],
-        math.log(DEFAULTS['TC_PULSE_SCALE']*math.sqrt(max(.1,abs(park_t)/max(1,abs(old['transmon_park_frequency_MHz']-DEFAULTS['FC']))))),
+        math.log(reference_pulse_ns(c,'TC')*SEED_SCALE['TC']*math.sqrt(max(.1,abs(park_t)/max(1,abs(old['transmon_park_frequency_MHz']-DEFAULTS['FC']))))),
         old['atom_swap_detuning_MHz'],
-        math.log(DEFAULTS['AC_PULSE_SCALE']*math.sqrt(max(.1,abs(park_a)/150))),c['GAP'],math.log(c['OMEGA']),math.log(c['OMEGA_1'])])
-    seeds = [clip(seed),clip(encode(c)),clip([old['transmon_swap_detuning_MHz'],math.log(c['TC_PULSE_SCALE']),
-                                           old['atom_swap_detuning_MHz'],math.log(c['AC_PULSE_SCALE']),c['GAP'],math.log(c['OMEGA']),math.log(c['OMEGA_1'])])]
+        math.log(reference_pulse_ns(c,'AC')*SEED_SCALE['AC']*math.sqrt(max(.1,abs(park_a)/150))),c['GAP'],math.log(c['OMEGA']),math.log(c['OMEGA_1'])])
+    seeds = [clip(seed),clip(encode(c)),clip([old['transmon_swap_detuning_MHz'],math.log(c['TC_PULSE_DURATION_NS']),
+                                           old['atom_swap_detuning_MHz'],math.log(c['AC_PULSE_DURATION_NS']),c['GAP'],math.log(c['OMEGA']),math.log(c['OMEGA_1'])])]
     if c['CONSTANT_FIELD'] or c['CONSTANT_FLUX']:
         original_decode=decode
         positions=[i for i,key in enumerate(keys) if key not in locked_controls(c) and key not in ('GAP','OMEGA','OMEGA_1')]
@@ -359,12 +374,12 @@ def population_seed(config):
                 rate = coupling_strengths(values)['transmon_coupling_MHz']
             else:
                 field = np.sqrt((c['FC']+float(x[0])-c['F_A_ZERO'])/(c['K_R1']-c['K_R0']))
-                values = dict(result, V_SWAP=c['GAP_CM']*(field-c['STRAY_FIELD']))
+                values = dict(result, E_SWAP=float(field))
                 fields = c['E_PARK']+(field-c['E_PARK'])*window
                 delta = atom.transition(fields)-c['FC']
                 rate = coupling_strengths(values)['atom_coupling_MHz']
             scale = float(np.exp(x[1]))
-            duration = scale*(2*c['RAMP']+1/(4*rate))
+            duration = scale/(4*rate)
             dt = duration/len(grid)
             g = 2*np.pi*rate
             z = np.pi*delta
@@ -373,15 +388,15 @@ def population_seed(config):
             a, b = 1.+0j, 0j
             for co, si, zi in zip(cs, sn, z):
                 a, b = co*a+si*(zi*a+g*b), co*b+si*(g*a-zi*b)
-            key = 'TC_PULSE_SCALE' if subsystem == 'transmon' else 'AC_PULSE_SCALE'
-            values[key] = scale
+            key = 'TC_PULSE_DURATION_NS' if subsystem == 'transmon' else 'AC_PULSE_DURATION_NS'
+            values[key] = 1000*duration
             return abs(b)**2, values
         def objective(x):
             try:
                 return 1-candidate(x)[0]
             except ValueError:
                 return 1.
-        fit = differential_evolution(objective, [(-200.,-.05),(math.log(.4),math.log(25.))],
+        fit = differential_evolution(objective, [(-200.,-.05),tuple(map(math.log, DURATION_RANGE))],
                                      popsize=8,maxiter=45,tol=1e-6,seed=19,polish=True)
         _, result = candidate(fit.x)
     # The reverse optical arm uses the same carrier convention. Seed an
@@ -448,7 +463,7 @@ def sequential_screen(b, mode, stage, amplitudes=False):
             reduced = projection.dag()*h*projection
             options=dict(atol=1e-11,rtol=1e-9,method='dop853',max_step=b.MAX_STEP,nsteps=100000)
             pulses = []
-            pulse_settings = {k:v for k,v in settings.items() if k not in ('TC_PULSE_SCALE','AC_PULSE_SCALE')}
+            pulse_settings = {k:v for k,v in settings.items() if k not in ('TC_PULSE_DURATION_NS','AC_PULSE_DURATION_NS')}
             kinds = ('optical0','tc','ac','optical01') if direction == 'write' else ('optical01','ac','tc','optical0')
             for kind,(start,end) in zip(kinds,intervals):
                 pulse_key = (json.dumps(pulse_settings,sort_keys=True),kind,round(end-start,14))
@@ -567,13 +582,13 @@ def optimize_controls(config, mode, target, directory, max_evaluations=320, eval
     from scipy.optimize import minimize, differential_evolution
     keys,bounds,current,seeds,decode=search_space(config,mode,vary_cavity,tc_coupling_bounds)
     offset = int(keys[0] == 'FC')
-    seeded = keys[offset:offset+4] == ['PHI_SWAP','TC_PULSE_SCALE','V_SWAP','AC_PULSE_SCALE'] and len(keys) == offset+7
+    seeded = keys[offset:offset+4] == ['PHI_SWAP','TC_PULSE_DURATION_NS','E_SWAP','AC_PULSE_DURATION_NS'] and len(keys) == offset+7
     if seeded:
         seed = population_seed(config)
         coordinates = [calculated_transmon_frequency(seed,seed['PHI_SWAP'])-seed['FC'],
-                       math.log(seed['TC_PULSE_SCALE']),
+                       math.log(seed['TC_PULSE_DURATION_NS']),
                        float(AtomicModel(seed).transition(calculated_swap_field(seed)))-seed['FC'],
-                       math.log(seed['AC_PULSE_SCALE']), seed['GAP'], math.log(seed['OMEGA']), math.log(seed['OMEGA_1'])]
+                       math.log(seed['AC_PULSE_DURATION_NS']), seed['GAP'], math.log(seed['OMEGA']), math.log(seed['OMEGA_1'])]
         seeds.insert(0, np.array(([seed['FC']] if offset else [])+coordinates))
     cache,trace,candidates={},[],[]
     best_score,best_x=-1.,current.copy()
@@ -628,7 +643,7 @@ def optimize_controls(config, mode, target, directory, max_evaluations=320, eval
     try:
         for seed in (seeds[:1] if seeded else seeds):
             evaluate(seed,'joint')
-        if not mode.startswith('Simultaneous cavity resonance:') and keys[:4]==['PHI_SWAP','TC_PULSE_SCALE','V_SWAP','AC_PULSE_SCALE'] and best_score<goal:
+        if not mode.startswith('Simultaneous cavity resonance:') and keys[:4]==['PHI_SWAP','TC_PULSE_DURATION_NS','E_SWAP','AC_PULSE_DURATION_NS'] and best_score<goal:
             seed=seeds[0]
             tc=local(seed,[0,1],'tc',.985,80)
             ac=local(tc,[2,3],'ac',max(.95,goal),90)

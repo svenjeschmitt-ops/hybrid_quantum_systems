@@ -31,30 +31,30 @@ Use search_permissions.vary_cavity_frequency for the current search permission.
 When enabled, cavity frequency may vary while constant field/flux controls remain locked.
 FC is the cavity frequency. OMEGA and OMEGA_1 are the effective Rabi frequencies for h0/r0 and h1/r1, divided by 2*pi,
 not the cavity frequency. PHI_SWAP/PHI_PARK are peak/park flux in Phi/Phi0;
-V_SWAP is peak electrode voltage. TC_PULSE_SCALE/AC_PULSE_SCALE stretch the pulses.
-WRITE_PULSE_DELAY_NS and READ_PULSE_DELAY_NS independently set voltage peak time
+E_SWAP is the peak total electric field at the atom in V/cm. TC_PULSE_DURATION_NS/AC_PULSE_DURATION_NS are the flux and field pulse durations in ns.
+WRITE_PULSE_DELAY_NS and READ_PULSE_DELAY_NS independently set electric-field peak time
 minus flux peak time for writing and reading, in ns: zero aligns
-centers, positive means voltage later, negative means voltage earlier, in BOTH
+centers, positive means field later, negative means field earlier, in BOTH
 transfer directions. Null/auto retains historical sequential ordering. It does not
 change pulse widths, peaks, resonance, optical carrier phases, or quantum phase.
 The panel uses this timing control instead of the simultaneous-resonance checkbox.
 Zero delay alone does not imply resonance or matched pulse widths.
-The model has three transmon levels (g,e,f), three cavity Fock states (0,1,2),
-and seven atomic states h0,h1,r0,r1,r2,loss,wrong. The f level is leakage
-from the logical g/e space. The r1/r2 cavity link uses F_R12_ZERO, K_R2,
-REL_R12_DIPOLE and TAU_R2 for its transition, Stark shift, coupling and lifetime.
+The model uses transmon levels g/e and cavity Fock states 0/1 by default.
+Nonzero OMEGA_EF adds transmon f and cavity Fock state 2. The model uses
+six atomic states h0,h1,r0,r1,loss,wrong. The f level is leakage
+from the logical g/e space.
 FC is the common frequency of all adjacent transitions of the cavity mode.
 OMEGA_EF is the peak write-preparation e/f Rabi frequency in MHz. Zero disables the pulse.
 Its carrier is the nominal preparation transmon frequency minus EC; its envelope lasts 1/OMEGA us.
 Both TC and AC couplings remain on at all times.
 Use current_panel.protocol to distinguish the active implementation. Sequential flux and
-field use rounded sin-squared excursions without a flat hold; their duration is
-scale*(2*RAMP+pi/(2*g)), not a guaranteed swap. Simultaneous exchange uses aligned rounded sin-squared excursions too, or constant
-entered controls. Its duration is SIM_HOLD_SCALE*(2*SIM_RAMP+pi/sqrt(g_TC^2+g_AC^2));
-the SIM_RAMP contribution is zero when both controls are constant. The ideal exchange
-reference assumes constant resonance, not rounded pulses. Sequential pulse scales
-and RAMP are unused there.
-In simultaneous mode PHI_SWAP/V_SWAP are unused unless the corresponding constant
+field use rounded sin-squared excursions without a flat hold; their entered durations
+are independent of the couplings and pi/(2*g) is only a reference, not a guaranteed swap.
+Simultaneous exchange uses aligned rounded sin-squared excursions too, or constant
+entered controls. Its duration is SIM_HOLD_SCALE*pi/sqrt(g_TC^2+g_AC^2). The ideal exchange
+reference assumes constant resonance, not rounded pulses. Sequential pulse durations
+are unused there.
+In simultaneous mode PHI_SWAP/E_SWAP are unused unless the corresponding constant
 control is enabled. Do not advise changing inactive_parameters or locked_parameters. Constant entered field/flux controls are fixed across assistant trials as well as during each run.
 The calculated resonance_reference values are exact model references, NOT optimized
 pulse peaks and NOT evidence of improved transfer. Simultaneous auto-tuning already
@@ -75,7 +75,7 @@ CLI sweeps and noise on/off switches are not available in the panel. Tolerance r
 error sensitivity tests, not control optimization. Changing INPUT_THETA/INPUT_PHI,
 turning off tolerances, shortening the requested memory hold, or making lifetimes
 arbitrarily long does not establish a better transfer protocol.
-OPTICAL_TRANSITION_0/1 are optional measured zero-field atomic transition frequencies, and OPTICAL_MAPPING_0/1 are their fixed effective two-photon mapping frequencies. Both must be supplied per arm, or both set to auto. Atomic transitions shift with K_R0/1 times field squared. The difference between the mapping frequency and the field-shifted transition is the optical detuning; in auto mode the carrier is nominally resonant. Detuning can reduce mapping fidelity. PULSE_SHAPES customizes each optical, flux and voltage envelope with a sin-squared window, Gaussian peaks, and deterministic seeded sampled noise. Changing the shape changes peak and area without retuning durations; fixed controls bypass their pulse shape. Optical envelopes default to sin-squared nominal pi pulses. Standard lifetime and dephasing channels are included.
+OPTICAL_DETUNING_0/1 are the effective two-photon laser detunings (laser minus atomic transition, MHz) of the h0-r0 and h1-r1 arms, evaluated at the field where the optical pulses run; 0 means resonant. Detuning can reduce mapping fidelity. PULSE_SHAPES customizes each optical, flux and electric-field envelope with a sin-squared window, Gaussian peaks, and deterministic seeded sampled noise. Changing the shape changes peak and area without retuning durations; fixed controls bypass their pulse shape. Optical envelopes default to sin-squared nominal pi pulses. Standard lifetime and dephasing channels are included.
 Write maps (alpha|g>+beta|e>)|0,h0> to |g,0>(alpha|h0>+beta|h1>).
 Independent read starts from a prepared atomic state, holds for STORAGE, then retrieves.
 Joint fidelity is <target|rho|target>, including empty source/cavity, without postselection.
@@ -136,7 +136,7 @@ def tuning_context(config, mode):
     reference = {'evidence': 'calculated model reference; transfer improvement untested'}
     for key, calculate in (
             ('PHI_SWAP', lambda: resonant_flux(config)),
-            ('V_SWAP', lambda: config['GAP_CM']*(resonant_field(config)-config['STRAY_FIELD']))):
+            ('E_SWAP', lambda: resonant_field(config))):
         try:
             reference[key] = calculate()
         except ValueError as exc:
@@ -144,24 +144,21 @@ def tuning_context(config, mode):
     quantities = derived(config)
     error = None
     if simultaneous:
-        inactive += ['TC_PULSE_SCALE', 'AC_PULSE_SCALE', 'RAMP', *PULSE_DELAY_KEYS]
+        inactive += ['TC_PULSE_DURATION_NS', 'AC_PULSE_DURATION_NS', *PULSE_DELAY_KEYS]
         if not config['CONSTANT_FLUX']:
             inactive.append('PHI_SWAP')
         if not config['CONSTANT_FIELD']:
-            inactive.append('V_SWAP')
-        if config['CONSTANT_FLUX'] and config['CONSTANT_FIELD']:
-            inactive.append('SIM_RAMP')
+            inactive.append('E_SWAP')
         try:
             from simultaneous_coupling import resonance_settings
             quantities = resonance_settings(config)
             quantities['hold_us'] = config['SIM_HOLD_SCALE']*quantities['reference_hold_us']
-            quantities['ramp_us'] = 0 if config['CONSTANT_FLUX'] and config['CONSTANT_FIELD'] else config['SIM_RAMP']
-            quantities['pulse_duration_us'] = config['SIM_HOLD_SCALE']*(2*quantities['ramp_us']+quantities['reference_hold_us'])
+            quantities['pulse_duration_us'] = quantities['hold_us']
             quantities['pulse_shape'] = 'constant' if config['CONSTANT_FLUX'] and config['CONSTANT_FIELD'] else 'sin_squared'
         except ValueError as exc:
             quantities, error = {}, str(exc)
     else:
-        inactive += ['SIM_HOLD_SCALE', 'SIM_RAMP']
+        inactive += ['SIM_HOLD_SCALE']
         inactive += [key for key in PULSE_DELAY_KEYS if key not in active_delay_keys(mode)]
         quantities['configured_pulse_delays_ns'] = {key: config[key] for key in PULSE_DELAY_KEYS}
     from assistant_search import locked_controls

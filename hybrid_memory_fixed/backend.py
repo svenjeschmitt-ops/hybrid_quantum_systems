@@ -1,4 +1,4 @@
-"""Effective transmon-cavity-Rydberg memory model with flux and voltage control.
+"""Effective transmon-cavity-Rydberg memory model with flux and electric-field control.
 
 Units: time us, ordinary frequency MHz, angular frequency rad/us.
 Illustrative parameters; not a calibrated 87Rb level scheme.
@@ -19,15 +19,17 @@ if __name__ == "__main__":
 from functools import lru_cache
 import numpy as np
 import matplotlib
+import matplotlib.cm
+import matplotlib.colors
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.patches import FancyBboxPatch, Rectangle
 from matplotlib.widgets import Button
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 import qutip as qt
 from pathlib import Path
 from simulation_output import trace, write_report
 import tolerance_bands
-from parked_solver import ParkedSolver
+from parked_solver import ParkedSolver, PeriodicSolver, RotatingFrameSolver
 from population_labels import CAVITY_ONE_LABEL, resolved_population_labels, population_legend
 import simulation_progress as progress
 import simulation_stop as stopping
@@ -65,7 +67,7 @@ if _config_args.config:
         _config_parser.error(f"Cannot load config {_config_args.config!r}: {exc}")
 
 from hybrid_settings import validate, coupling_strengths, derived, calculated_transmon_frequency, calculated_swap_field, transmon_operating_point, effective_controls, pulse_intervals, resonant_flux, constant_field_intervals, immediate_constant_field_read
-from hybrid_settings import fixed_constant_flux_intervals, fixed_control_write_wait, immediate_constant_flux_read
+from hybrid_settings import fixed_constant_flux_intervals, fixed_control_write_wait, immediate_constant_flux_read, write_mapping_arms
 _SETTINGS = validate(_SETTINGS)
 _CONTROL_SETTINGS = effective_controls(_SETTINGS)
 _PULSE_SHAPES = parse_shapes(_SETTINGS["PULSE_SHAPES"])
@@ -95,12 +97,9 @@ G_AC = TWOPI * _COUPLINGS["atom_coupling_MHz"]
 F_A_ZERO = parameter("F_A_ZERO", 5150.0)
 K_R0 = parameter("K_R0", -2.0)
 K_R1 = parameter("K_R1", -12.0)
-GAP_CM = parameter("GAP_CM", 0.10)
-STRAY_FIELD = parameter("STRAY_FIELD", 0.20)
 E_PARK = parameter("E_PARK", 0.0)
-# Applied control voltage is independent of the cavity frequency.
+# Total electric field at the atom at the pulse peak; independent of the cavity frequency.
 E_SWAP = calculated_swap_field(_SETTINGS)
-V_SWAP = _CONTROL_SETTINGS["V_SWAP"]
 
 # Coherence times (us), phenomenological Markovian rates.
 T1_T = parameter("T1_T", 100.0)
@@ -108,7 +107,6 @@ TPHI_T = parameter("TPHI_T", 150.0)
 T1_C = parameter("T1_C", 200.0)
 TAU_R0 = parameter("TAU_R0", 100.0)
 TAU_R1 = parameter("TAU_R1", 100.0)
-TAU_R2 = parameter("TAU_R2", 100.0)
 # Paper example: 43P3/2 is 1320 MHz above 43P1/2 (PDF p. 8).
 # Only the neighbor splitting is borrowed; the full atomic pair is illustrative.
 F_WRONG_SPLIT = parameter("F_WRONG_SPLIT", 1320.0)
@@ -123,7 +121,6 @@ OMEGA = TWOPI * parameter('OMEGA', 20.0)
 OMEGA_1 = TWOPI * parameter('OMEGA_1', 20.0)
 T_OPT = TWOPI / OMEGA
 T_OPT_1 = TWOPI / OMEGA_1
-RAMP = parameter("RAMP", 0.0005)
 GAP = parameter("GAP", 0.01)
 STORAGE = parameter("STORAGE", 5.0)
 MAX_STEP = parameter("MAX_STEP", 0.0005)
@@ -140,18 +137,18 @@ def transmon_frequency(phi):
     )
     return np.sqrt(8 * EC * ej) - EC
 
-# Calibrated multipliers stretch the rounded TC and AC pulses independently.
-# Rounded controls reach the interaction point only at the pulse midpoint;
-# pi/(2*g) is a reference time, not a resonant flat hold or guaranteed swap.
+# Entered durations of the rounded TC and AC pulses. Rounded controls reach the
+# interaction point only at the pulse midpoint, so pi/(2*g) is only a reference.
 PREP = (0.0, T_OPT)
 if OMEGA_EF:
     MAX_STEP = min(MAX_STEP, T_OPT / 16)
-TC_DURATION = _SETTINGS["TC_PULSE_SCALE"] * (2 * RAMP + np.pi / (2 * G_TC))
-AC_DURATION = _SETTINGS["AC_PULSE_SCALE"] * (2 * RAMP + np.pi / (2 * G_AC))
+TC_DURATION = _SETTINGS["TC_PULSE_DURATION_NS"] / 1000
+AC_DURATION = _SETTINGS["AC_PULSE_DURATION_NS"] / 1000
 # Resolve seeded sample intervals and narrow Gaussian features even when the
 # user-specified maximum step is larger than their time scale.
 _durations = {'optical0': T_OPT, 'optical1': T_OPT_1, 'flux': TC_DURATION, 'voltage': AC_DURATION}
-_sim_min_duration = 2*_SETTINGS['SIM_RAMP']*_SETTINGS['SIM_HOLD_SCALE']
+# Simultaneous exchange can be shorter than either sequential pulse.
+_sim_min_duration = _SETTINGS['SIM_HOLD_SCALE']*np.pi/np.hypot(G_TC, G_AC)
 for _channel, _spec in _PULSE_SHAPES.items():
     _duration = _durations[_channel]
     if _channel in ('flux', 'voltage') and _sim_min_duration > 0:
@@ -168,9 +165,8 @@ if _FIXED_WRITE_WAIT_NS is not None:
         TC, AC, _MAPPING_START = fixed_constant_flux_intervals(_SETTINGS, PREP[1], AC_DURATION, "write")
     else:
         TC, AC, _MAPPING_START = constant_field_intervals(_SETTINGS, PREP[1]+GAP, TC_DURATION, "write")
-MAP0 = (_MAPPING_START, _MAPPING_START + T_OPT)
-MAP1 = (_MAPPING_START, _MAPPING_START + T_OPT_1)
-MAP = (MAP0[0], max(MAP0[1], MAP1[1]))
+MAP0, MAP1 = write_mapping_arms(_SETTINGS, _MAPPING_START, T_OPT, T_OPT_1)
+MAP = (_MAPPING_START, max(MAP0[1], MAP1[1]))
 T_END = MAP[1] + STORAGE
 _NOMINAL_AC = AC
 
@@ -196,21 +192,28 @@ def flux(t):
     return PHI_PARK + (PHI_SWAP - PHI_PARK) * shaped_window(t, *TC, 'flux') + TOLERANCE_OFFSETS["FLUX"]
 
 
-def electrode_voltage(t):
-    desired_field = E_PARK + (E_SWAP - E_PARK) * shaped_window(t, *AC, 'voltage')
-    return GAP_CM * (desired_field - STRAY_FIELD)
+def applied_field(t):
+    """Commanded total electric field at the atom (V/cm), without tolerance offsets."""
+    return E_PARK + (E_SWAP - E_PARK) * shaped_window(t, *AC, 'voltage')
 
 def electric_field(t):
-    return electrode_voltage(t) / GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"]
+    return applied_field(t) + TOLERANCE_OFFSETS["EFIELD"]
 
-# Three transmon levels, three cavity Fock states, and seven atomic states.
+# The cavity always keeps Fock states |0>, |1>, and |2>, and the transmon
+# always keeps g, e and f, so leakage out of the qubit subspace (for example
+# from the dressing drive adding excitations) stays visible.
 NC = 3
 NT = 3
-NA = 7
-g, e, f = [qt.basis(NT, j) for j in range(NT)]
-h0, h1, r0, r1, lost, wrong, r2 = [qt.basis(NA, j) for j in range(NA)]
-ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong", "r2"),
-                       (h0, h1, r0, r1, lost, wrong, r2)))
+# Microwave dressing adds the auxiliary Rydberg level as a seventh atom state.
+DRESSED = _ATOMIC_MODEL.dressed
+NA = 7 if DRESSED else 6
+g, e = (qt.basis(NT, j) for j in (0, 1))
+f = qt.basis(NT, 2)
+h0, h1, r0, r1, lost, wrong = [qt.basis(NA, j) for j in range(6)]
+ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong"),
+                       (h0, h1, r0, r1, lost, wrong)))
+if DRESSED:
+    dress = ATOM_STATES["dress"] = qt.basis(NA, 6)
 IT, IC, IA = qt.qeye(NT), qt.qeye(NC), qt.qeye(NA)
 
 def A(target, source):
@@ -231,8 +234,18 @@ if NC > 2:
         _CAVITY_POPULATIONS[f"cavity_level_{j}"] for j in range(2, NC))
 Ph0, Ph1, Pr0, Pr1, Plost = [A(s, s) for s in (h0, h1, r0, r1, lost)]
 Pwrong_base = A(wrong, wrong)
-Pr2 = A(r2, r2)
 Pwrong = Pwrong_base
+Pdress = A(dress, dress) if DRESSED else 0 * Pr0
+# Continuous microwave dressing in its rotating frame: a static coupling
+# (Omega/2)(|dress><target| + h.c.), with Omega = 2pi * DRESS_RABI_MHZ.
+H_dress = (np.pi * _SETTINGS["DRESS_RABI_MHZ"]
+           * (A(dress, ATOM_STATES[_ATOMIC_MODEL.target])
+              + A(ATOM_STATES[_ATOMIC_MODEL.target], dress))) if DRESSED else None
+# Direct dressing drives r0 <-> r1 itself. r1 sits in the cavity frame
+# (FC removed), so the microwave keeps the phase exp(-i 2pi (f_mw - FC) t),
+# with t measured from the start of each simulated stage.
+DIRECT_DRESSED = _ATOMIC_MODEL.direct
+_DIRECT_MW_DETUNING = TWOPI * (_SETTINGS["DRESS_FREQ_MHZ"] - FC)
 Zt = 2 * Nt - qt.tensor(IT, IC, IA)
 Zr = Pr1 - Pr0
 Zh = Ph1 - Ph0
@@ -259,19 +272,53 @@ def transmon_drive_terms():
     return [[raising, drive], [raising.dag(), drive_conj]]
 
 
-def atomic_energy_MHz(name, field, offsets=True):
-    """Atomic energy in the fixed cavity frame, with optional static error."""
+def atomic_energy_MHz(name, field, offsets=True, dressed=False):
+    """Atomic energy in the fixed cavity frame, with optional static error.
+
+    dressed=True adds the microwave light shift of the dressed target level
+    (for carriers and detuning estimates); Hamiltonian terms use bare energies.
+    """
     branch = _ATOMIC_MODEL.levels[name][0]
-    return (_ATOMIC_MODEL.energy(name, field)-branch*FC
+    energy = _ATOMIC_MODEL.dressed_energy if dressed else _ATOMIC_MODEL.energy
+    return (energy(name, field)-branch*FC
             + (branch*TOLERANCE_OFFSETS["FA"] if offsets else 0.0))
 
 
 def atom_detuning_MHz(field, offsets=True):
-    return atomic_energy_MHz("r1", field, offsets)-atomic_energy_MHz("r0", field, offsets)
+    """Dressed r0 -> r1 transition minus cavity frequency (MHz)."""
+    return (atomic_energy_MHz("r1", field, offsets, dressed=True)
+            - atomic_energy_MHz("r0", field, offsets, dressed=True))
 
 
-def extra_atomic_terms(field):
-    return [[Pr2, lambda t: TWOPI * atomic_energy_MHz("r2", field(t))]]
+def direct_dressing_coefficient(t, offset=0.0):
+    return np.pi * _SETTINGS["DRESS_RABI_MHZ"] * np.exp(-1j * _DIRECT_MW_DETUNING * (t + offset))
+
+
+def direct_dressing_conj(t, offset=0.0):
+    return np.conj(direct_dressing_coefficient(t, offset))
+
+
+def read_microwave_offset():
+    """Write-clock time at read t = 0: the continuous microwave keeps its phase
+    through writing (ends at MAP[1]) and storage."""
+    return MAP[1] + STORAGE
+
+
+def dressing_terms(field_function, time_offset=0.0):
+    """Microwave dressing terms: auxiliary-level energy and static coupling,
+    or with DRESS_DIRECT the oscillating r0 <-> r1 drive. time_offset is the
+    write-clock time at this stage's t = 0 (only the direct drive depends on it)."""
+    if DIRECT_DRESSED:
+        def drive(t, offset=float(time_offset)):
+            return direct_dressing_coefficient(t, offset)
+        def drive_conj(t, offset=float(time_offset)):
+            return direct_dressing_conj(t, offset)
+        return [[A(r1, r0), drive], [A(r0, r1), drive_conj]]
+    if not DRESSED:
+        return []
+    def delta_dress(t):
+        return TWOPI * atomic_energy_MHz("dress", field_function(t))
+    return [[Pdress, delta_dress], H_dress]
 
 
 def multilevel_metrics(states):
@@ -279,9 +326,9 @@ def multilevel_metrics(states):
     if isinstance(states, qt.Qobj):
         states = [states]
     ops = {"transmon_leakage": Ptransmon_leakage,
-           "atom_unwanted_population": Pwrong + Pr2,
-           "atom_rydberg_r2": Pr2,
+           "atom_unwanted_population": Pwrong,
            "atom_neighbor_wrong": Pwrong_base,
+           **({"atom_dressing_level": Pdress} if DRESSED else {}),
            **{f"transmon_level_{j}": qt.tensor(qt.basis(NT, j).proj(), IC, IA)
               for j in range(NT)},
            **_CAVITY_POPULATIONS}
@@ -294,13 +341,67 @@ def cavity_one_population(states):
     return np.real(qt.expect(_CAVITY_POPULATIONS["cavity_level_1"], states))
 
 
-def plot_resolved_populations(axis, times, states, selection=None):
-    """Append individual levels; the first eight curves retain their tolerance bands."""
+def _dressing_eigenvectors(field):
+    """Eigenvectors of [[0, Omega/2], [Omega/2, Delta(E)]] (MHz) and the index
+    of the column that follows the second basis state (r1, or the auxiliary level)."""
+    rabi = _SETTINGS["DRESS_RABI_MHZ"]
+    delta = float(_ATOMIC_MODEL.dressing_detuning(field))
+    if DIRECT_DRESSED:
+        delta += TOLERANCE_OFFSETS["FA"]
+    _, vectors = np.linalg.eigh([[0., rabi/2], [rabi/2, delta]])
+    return vectors, int(np.argmax(abs(vectors[1])))
+
+
+def dressed_rydberg_kets(field, time=0.0):
+    """Atomic kets (r0-like, r1-like) at the given field and write-clock time.
+
+    Direct dressing: v0|r0> + v1 exp(-i 2pi (f_mw - FC) t)|r1> in the cavity frame.
+    Auxiliary dressing: the dressed target is v_t|t> + v_d|d> (static); the
+    other Rydberg level is bare. Without dressing: bare r0 and r1.
+    """
+    if DIRECT_DRESSED:
+        vectors, upper = _dressing_eigenvectors(field)
+        phase = np.exp(-1j * _DIRECT_MW_DETUNING * time)
+        kets = [vectors[0, column]*r0 + vectors[1, column]*phase*r1 for column in (1-upper, upper)]
+        return tuple(kets)
+    if DRESSED:
+        vectors, auxiliary = _dressing_eigenvectors(field)
+        column = 1 - auxiliary  # the target-like state
+        target = ATOM_STATES[_ATOMIC_MODEL.target]
+        dressed = vectors[0, column]*target + vectors[1, column]*dress
+        return (dressed, r1) if _ATOMIC_MODEL.target == "r0" else (r0, dressed)
+    return r0, r1
+
+
+def direct_dressed_populations(times, states, field_function, time_offset=0.0):
+    """Populations of the r0-like and r1-like microwave-dressed states (direct
+    dressing only); time_offset is the write-clock time at this stage's t = 0."""
+    if not DIRECT_DRESSED:
+        return {}
+    result = {"atom_dressed_r0": [], "atom_dressed_r1": []}
+    for t, state in zip(times, states):
+        for key, ket in zip(("atom_dressed_r0", "atom_dressed_r1"),
+                            dressed_rydberg_kets(field_function(t), t + time_offset)):
+            result[key].append(np.real(qt.expect(A(ket, ket), state)))
+    return {key: np.asarray(values) for key, values in result.items()}
+
+
+def plot_resolved_populations(axis, times, states, selection=None, field=None, time_offset=0.0):
+    """Append individual levels; the first eight curves retain their tolerance bands.
+
+    With direct r0 <-> r1 dressing and a field function, also plot the
+    dressed-state populations.
+    """
     times = np.asarray(times)
     selection = slice(None) if selection is None else selection
     series = multilevel_metrics(states)
+    if field is not None:
+        series.update(direct_dressed_populations(times, states, field, time_offset))
+    colors = {line.get_label(): line.get_color() for line in axis.lines}
     for key, label in resolved_population_labels(series).items():
-        axis.plot(times[selection], series[key][selection], "--", label=label)
+        # Dressed states share the colour of their bare level.
+        style = {"color": colors[label[-2:]]} if label.startswith("dressed ") and label[-2:] in colors else {}
+        axis.plot(times[selection], series[key][selection], "--", label=label, **style)
 
 
 def multilevel_summary(states):
@@ -330,8 +431,8 @@ def prep_conj(t):
 
 # Mapping occurs at the compensated park field. The optical carrier
 # phases below keep each effective optical arm resonant in this frame.
-D_R0_PARK = TWOPI * (atomic_energy_MHz("r0", E_PARK, offsets=False) + optical_detuning(_SETTINGS, 0, E_PARK))
-D_R1_PARK = TWOPI * (atomic_energy_MHz("r1", E_PARK, offsets=False) + optical_detuning(_SETTINGS, 1, E_PARK))
+D_R0_PARK = TWOPI * (atomic_energy_MHz("r0", E_PARK, offsets=False, dressed=True) + optical_detuning(_SETTINGS, 0))
+D_R1_PARK = TWOPI * (atomic_energy_MHz("r1", E_PARK, offsets=False, dressed=True) + optical_detuning(_SETTINGS, 1))
 
 def map0_coeff(t):
     return 0.5 * optical_envelope(t, *MAP0) * np.exp(
@@ -352,11 +453,8 @@ def map1_conj(t):
 # The original model keeps both couplings active; optional switching below is
 # an idealized additional hardware assumption, not an effect of detuning.
 Rplus = A(r1, r0)
-R12plus = A(r2, r1)
-G_R12 = TWOPI * float(_ATOMIC_MODEL.coupling("r2<-r1", E_SWAP))
 H_TC = G_TC * (a.dag() * sm + a * sm.dag())
-H_AC = (G_AC * (a * Rplus + a.dag() * Rplus.dag())
-        + G_R12 * (a * R12plus + a.dag() * R12plus.dag()))
+H_AC = G_AC * (a * Rplus + a.dag() * Rplus.dag())
 H_coupling = H_TC + H_AC
 # The same laser drives the desired and undesired optical transitions.
 # Hermitian-conjugate terms also allow stimulated return from the wrong state.
@@ -404,7 +502,7 @@ _WRITE_OPTICAL_H, _WRITE_OPTICAL_COPS = optical_protocol([(0, PREP), (0, MAP0), 
 H = qt.QobjEvo([
     *coupling_terms(electric_field), H_anharm, *transmon_drive_terms(),
     [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
-    [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
+    [Pwrong_base, delta_wrong], *dressing_terms(electric_field),
 ]) + _WRITE_OPTICAL_H
 
 
@@ -433,21 +531,21 @@ def configure_write_atom_start(start, honor_tc=False, mapping_start=None):
         AC = (float(start), float(start) + AC_DURATION)
         map_start = (mapping_start if mapping_start is not None else
                      (max(AC[1], TC[1]) + GAP if honor_tc else AC[1] + GAP))
-    MAP0 = (map_start, map_start + T_OPT)
-    MAP1 = (map_start, map_start + T_OPT_1)
+    MAP0, MAP1 = write_mapping_arms(_SETTINGS, map_start, T_OPT, T_OPT_1)
     MAP = (map_start, max(MAP0[1], MAP1[1]))
     T_END = MAP[1] + STORAGE
     _WRITE_OPTICAL_H, _WRITE_OPTICAL_COPS = optical_protocol([(0, PREP), (0, MAP0), (1, MAP1)])
     H = qt.QobjEvo([
         *transfer_couplings('write', _WRITE_GATE_TIME), H_anharm, *transmon_drive_terms(),
         [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
-        [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
+        [Pwrong_base, delta_wrong], *dressing_terms(electric_field),
     ]) + _WRITE_OPTICAL_H
     C_OPS = collapse_operators(_DISSIPATION_MODEL, flux, electric_field,
         lambda t: optical_envelope(t, *PREP) + optical_envelope(t, *MAP0),
         lambda t: optical_envelope(t, *MAP1, arm=1)) + _WRITE_OPTICAL_COPS
     if "parked_storage_solver" in globals():
         parked_storage_solver.cache_clear()
+        _noiseless_periodic_storage.cache_clear()
     if "transfer_fidelity_data" in globals():
         transfer_fidelity_data.cache_clear()
 
@@ -545,13 +643,111 @@ def _six_state_fidelities(finals, mode):
     rho0, rho1, plus, plus_i = finals
     states = (rho0, rho1, plus, rho0+rho1-plus, plus_i, rho0+rho1-plus_i)
     targets = (g, e, (g+e).unit(), (g-e).unit(), (g+1j*e).unit(), (g-1j*e).unit())
-    def effect(target):
-        return atomic_storage_effect(target) if mode == 'write' else qt.tensor(target, qt.basis(NC, 0), h0).proj()
-    return tuple(float(np.real(qt.expect(effect(t), s))) for t, s in zip(targets, states))
+    return tuple(float(np.real(qt.expect(_target_effect(t, mode), s))) for t, s in zip(targets, states))
+
+
+def _target_effect(target, mode):
+    """Unconditional joint target projector for a transmon-qubit logical state."""
+    return atomic_storage_effect(target) if mode == 'write' else qt.tensor(target, qt.basis(NC, 0), h0).proj()
 
 
 def _six_state_mean(finals, mode):
     return sum(_six_state_fidelities(finals, mode))/6
+
+
+def bloch_fidelity_matrix(finals, mode):
+    """Exact fidelity of every pure input from the g, e, +, +i outputs.
+
+    The transfer is a linear map and the target projector is linear in the
+    input projector, so with v = (1, x, y, z) the Bloch vector of the input,
+    F = v @ M @ v. Bloch convention: |g> is z = +1, |+> is x = +1, (g+ie)/sqrt2 is y = +1.
+    """
+    rho0, rho1, plus, plus_i = (qt.ket2dm(s) if s.isket else s for s in finals)
+    # Images of I, X, Y, Z under the transfer map.
+    outputs = (rho0+rho1, 2*plus-rho0-rho1, 2*plus_i-rho0-rho1, rho0-rho1)
+    e0, e1, ep, epi = (_target_effect(t, mode) for t in (g, e, (g+e).unit(), (g+1j*e).unit()))
+    effects = (e0+e1, 2*ep-e0-e1, 2*epi-e0-e1, e0-e1)
+    matrix = np.array([[np.real((E*R).tr()) for R in outputs] for E in effects]) / 4
+    return (matrix + matrix.T) / 2
+
+
+def bloch_fidelity(matrix, theta, phi):
+    """Fidelity on a grid of input polar angles theta and phases phi (radians)."""
+    v = np.stack([np.ones_like(theta), np.sin(theta)*np.cos(phi),
+                  np.sin(theta)*np.sin(phi), np.cos(theta)])
+    return np.einsum('a...,ab,b...->...', v, matrix, v)
+
+
+def entanglement_fidelity(matrix):
+    """Bell-state fidelity when the transmon half of (|0>_R|g> + |1>_R|e>)/sqrt2 is transferred.
+
+    R is an ideal, idle reference qubit. The target is (|0>_R|T_g> + |1>_R|T_e>)/sqrt2
+    with the same unconditional joint targets as the single-state fidelity.
+    """
+    return float(np.trace(matrix) / 2)
+
+
+def _logical_targets(mode):
+    """Joint states that encode logical 0 and 1 at the end of a transfer."""
+    if mode == "write":
+        return [qt.tensor(g, qt.basis(NC, 0), h) for h in (h0, h1)]
+    return [qt.tensor(t, qt.basis(NC, 0), h0) for t in (g, e)]
+
+
+def reference_memory_state(finals, mode):
+    """Reference-qubit x logical-memory state after transferring half of a Bell pair.
+
+    The input is (|0>_R|g> + |1>_R|e>)/sqrt2 with an ideal, idle reference R. The
+    transfer acts on |i><j| linearly, so the four tomography outputs determine
+    rho_out = 1/2 sum_ij |i><j|_R (x) Phi(|i><j|). The memory side is then
+    restricted to the logical subspace without renormalising: the trace is the
+    probability of ending in that subspace, and leaked weight counts as error.
+    """
+    rho0, rho1, plus, plus_i = (qt.ket2dm(s) if s.isket else s for s in finals)
+    x_image, y_image = 2*plus - rho0 - rho1, 2*plus_i - rho0 - rho1
+    images = {(0, 0): rho0, (1, 1): rho1,
+              (0, 1): (x_image + 1j*y_image) / 2, (1, 0): (x_image - 1j*y_image) / 2}
+    targets = np.hstack([t.full() for t in _logical_targets(mode)])
+    rho = np.zeros((4, 4), dtype=complex)
+    for (i, j), image in images.items():
+        rho[2*i:2*i+2, 2*j:2*j+2] = targets.conj().T @ image.full() @ targets / 2
+    return (rho + rho.conj().T) / 2
+
+
+def concurrence(rho):
+    """Wootters concurrence; for a subnormalised state it scales with the trace."""
+    yy = np.kron([[0, -1j], [1j, 0]], [[0, -1j], [1j, 0]])
+    eig = np.linalg.eigvals(rho @ yy @ rho.conj() @ yy)
+    lam = np.sort(np.sqrt(np.clip(eig.real, 0, None)))[::-1]
+    return float(max(0.0, lam[0] - lam[1:].sum()))
+
+
+def entanglement_metrics(finals, mode):
+    rho = reference_memory_state(finals, mode)
+    bell = np.array([1, 0, 0, 1]) / np.sqrt(2)
+    fidelity = float(np.real(bell @ rho @ bell))
+    # Independent route through the Bloch-sphere matrix.
+    assert abs(fidelity - entanglement_fidelity(bloch_fidelity_matrix(finals, mode))) < 1e-6
+    probability = float(np.real(np.trace(rho)))
+    unconditional = concurrence(rho)
+    return {"state": rho, "bell_fidelity": fidelity, "logical_probability": probability,
+            "coherence_phase_deg": float(np.degrees(np.angle(rho[0, 3]))),
+            "concurrence_unconditional": unconditional,
+            "concurrence_in_logical_subspace": unconditional / probability if probability > 1e-12 else 0.0}
+
+
+def bloch_sphere_finals(mode, source="hyperfine"):
+    """Final states of the standard protocol for the four tomography inputs."""
+    finals = []
+    for index, (alpha, beta) in enumerate(((1, 0), (0, 1), (1, 1), (1, 1j))):
+        print(f"Bloch sphere: {mode} input {index + 1}/4", flush=True)
+        if mode == "write":
+            finals.append(simulate(alpha, beta, noisy=True, include_storage=False)[1][-1])
+        else:
+            norm = np.hypot(abs(alpha), abs(beta))
+            initial = stored_retrieval_initial(alpha/norm, beta/norm, source)
+            finals.append(evolve_read(initial, source=source)[1][-1])
+    return finals
 
 
 def optimize_constant_field_write(samples=17, atom_start=None):
@@ -634,7 +830,7 @@ def automatic_constant_field_mapping():
     pilot_h = qt.QobjEvo([
         *coupling_terms(electric_field), H_anharm, *transmon_drive_terms(),
         [n, cavity_error], [Nt, delta_t], [Pr0, delta_r0], [Pr1, delta_r1],
-        [Pwrong_base, delta_wrong], *extra_atomic_terms(electric_field),
+        [Pwrong_base, delta_wrong], *dressing_terms(electric_field),
     ]) + prep_h
     pilot_cops = collapse_operators(_DISSIPATION_MODEL, flux, electric_field,
         lambda t: optical_envelope(t, *PREP), lambda t: 0.) + prep_cops
@@ -870,10 +1066,9 @@ def main(check=False, save=False):
     else:
         print(f"Flux park/swap (Phi/Phi0): {PHI_PARK:.6f}, {PHI_SWAP:.6f}")
     if _SETTINGS['CONSTANT_FIELD']:
-        print(f"Constant entered field: {E_SWAP:.6f} V/cm; voltage: {V_SWAP:.6f} V; no field parking")
+        print(f"Constant entered field: {E_SWAP:.6f} V/cm; no field parking")
     else:
-        print(f"Voltage park/swap (V): {electrode_voltage(0):.6f}, "
-              f"{GAP_CM * (E_SWAP - STRAY_FIELD):.6f}")
+        print(f"Field park/swap (V/cm): {applied_field(0):.6f}, {E_SWAP:.6f}")
     prep_index = np.argmin(abs(ts - PREP[1]))
     print(f"Wrong-state population after preparation: {pops[7, prep_index]:.6e}")
     print(f"Peak wrong-state population (sampled): {pops[7].max():.6e}")
@@ -916,7 +1111,7 @@ def main(check=False, save=False):
     fig = plt.figure(figsize=(12, 10), layout="constrained")
     grid = fig.add_gridspec(4, 2, height_ratios=(1, 1, 1, .13))
     control_axis = fig.add_subplot(grid[0, 0])
-    voltage_axis = control_axis.twinx()
+    field_axis = control_axis.twinx()
     detuning_axis = fig.add_subplot(grid[0, 1])
     population_axis = fig.add_subplot(grid[1, :])
     performance_axis = fig.add_subplot(grid[summary_row, 0])
@@ -926,17 +1121,17 @@ def main(check=False, save=False):
         x = np.union1d(x, np.linspace(*PREP, 65))
     flux_line, = control_axis.plot(x, [flux(t) for t in x],
                                    color="tab:blue", label="Flux (left axis)")
-    voltage_line, = voltage_axis.plot(x, [electrode_voltage(t) for t in x],
+    field_line, = field_axis.plot(x, [applied_field(t) for t in x],
                                      color="tab:orange", linestyle="--",
-                                     label="Voltage (right axis)")
+                                     label="Field (right axis)")
     control_axis.set_ylabel("Flux / flux quantum", color="tab:blue")
-    voltage_axis.set_ylabel("Electrode voltage (V)", color="tab:orange")
+    field_axis.set_ylabel("Electric field (V/cm)", color="tab:orange")
     control_axis.tick_params(axis="y", colors="tab:blue")
-    voltage_axis.tick_params(axis="y", colors="tab:orange")
+    field_axis.tick_params(axis="y", colors="tab:orange")
     control_axis.spines["left"].set_color("tab:blue")
-    voltage_axis.spines["right"].set_color("tab:orange")
-    control_axis.set_title("Flux and voltage control")
-    voltage_axis.legend(handles=[flux_line, voltage_line], loc="upper center",
+    field_axis.spines["right"].set_color("tab:orange")
+    control_axis.set_title("Flux and electric-field control")
+    field_axis.legend(handles=[flux_line, field_line], loc="upper center",
                         bbox_to_anchor=(0.5, 0.88), ncol=2, fontsize=8,
                         framealpha=1)
     detuning_axis.plot(x, [delta_t(t) / TWOPI for t in x],
@@ -954,7 +1149,7 @@ def main(check=False, save=False):
                                                 "r0", "r1", "Loss", "Unwanted Rydberg total")):
         population_axis.plot(ts[transfer], line[transfer], label=label)
     population_axis.set(ylabel="Population", title="Write transfer dynamics")
-    plot_resolved_populations(population_axis, ts, states, transfer)
+    plot_resolved_populations(population_axis, ts, states, transfer, field=electric_field)
     held_coherence = 2 * abs(held_state.ptrace(2)[0, 1])
     held_pops = np.real([qt.expect(op, held_state)
                          for op in (Pe, n, Ph0, Ph1, Pr0, Pr1, Plost, Pwrong)])
@@ -1090,7 +1285,7 @@ def main(check=False, save=False):
                   "pulse_delay_ns": 1000*(sum(AC)-sum(TC))/2,
                   "storage_duration_us": STORAGE,
                   "time_origin": "Beginning of writing; dynamics end before the storage hold.",
-                  "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless",
+                  "units": "time us; detuning MHz; flux Phi/Phi0; electric field V/cm; populations/fidelity/coherence dimensionless",
                   "fidelity_definition": "Unconditional joint target overlap; no phase correction; no postselection.",
                   "basis_evaluation": "After writing AND storage; inputs are original transmon g/e/+"},
         summary={"tolerance_ranges": bands["summary"] if bands else None,
@@ -1108,7 +1303,7 @@ def main(check=False, save=False):
                 "selected_input_dynamics": trace(ts, joint_fidelity=fidelity,
                     atomic_coherence_2abs_rho_h0_h1=coherence, **multilevel_metrics(states), **dict(zip(names, pops))),
                 "controls": trace(x, flux_Phi_over_Phi0=[flux(t) for t in x],
-                    electrode_voltage_V=[electrode_voltage(t) for t in x],
+                    electric_field_V_per_cm=[applied_field(t) for t in x],
                     transmon_ef_rabi_MHz=transmon_drive_envelope(x),
                     atom_coupling_enabled=[float(_WRITE_GATE_TIME is None or t >= _WRITE_GATE_TIME) for t in x],
                     transmon_detuning_MHz=[delta_t(t)/TWOPI for t in x],
@@ -1255,12 +1450,11 @@ def retrieval_model(source="hyperfine", cleanup_start=None, tc_start=None):
     def flux_read(t):
         return PHI_PARK + (PHI_SWAP - PHI_PARK) * shaped_window(t, *tc, 'flux') + TOLERANCE_OFFSETS["FLUX"]
 
-    def voltage_read(t):
-        field = E_PARK + (E_SWAP - E_PARK) * shaped_window(t, *ac, 'voltage')
-        return GAP_CM * (field - STRAY_FIELD)
+    def applied_field_read(t):
+        return E_PARK + (E_SWAP - E_PARK) * shaped_window(t, *ac, 'voltage')
 
     def field_read(t):
-        return voltage_read(t) / GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"]
+        return applied_field_read(t) + TOLERANCE_OFFSETS["EFIELD"]
 
     def dt_read(t):
         return TWOPI * (transmon_frequency(flux_read(t)) + TOLERANCE_OFFSETS["FT"] - FC)
@@ -1278,7 +1472,7 @@ def retrieval_model(source="hyperfine", cleanup_start=None, tc_start=None):
         *transfer_couplings('read', _READ_GATE_TIME), H_anharm,
         [n, cavity_error],
         [Nt, dt_read], [Pr0, d0_read], [Pr1, d1_read], [Pwrong_base, dw_read],
-        *extra_atomic_terms(field_read),
+        *dressing_terms(field_read, read_microwave_offset()),
     ]) + optical_protocol([(0, cleanup)] + ([(0, unmap0), (1, unmap1)] if unmap else []))[0]
     stages = []
     if unmap:
@@ -1296,11 +1490,11 @@ def retrieval_model(source="hyperfine", cleanup_start=None, tc_start=None):
     points = np.unique(np.concatenate(points))
     # Constant-flux timing searches can finish before the nominal TC interval.
     points = points[points <= cleanup[1]]
-    return h_read, points, stages, flux_read, voltage_read
+    return h_read, points, stages, flux_read, applied_field_read
 
 
 def read_c_ops(source="hyperfine", cleanup_start=None, tc_start=None):
-    _, _, stages, flux_read, voltage_read = retrieval_model(source, cleanup_start, tc_start)
+    _, _, stages, flux_read, applied_field_read = retrieval_model(source, cleanup_start, tc_start)
     intervals = dict(stages)
     def optical0(t):
         return ((optical_envelope(t, 0., T_OPT) if "Memory to Rydberg" in intervals else 0.)
@@ -1309,7 +1503,7 @@ def read_c_ops(source="hyperfine", cleanup_start=None, tc_start=None):
         return (optical_envelope(t, 0., T_OPT_1, arm=1)
                 if "Memory to Rydberg" in intervals else 0.0)
     return protocol_c_ops(flux_read,
-        lambda t: voltage_read(t)/GAP_CM + STRAY_FIELD + TOLERANCE_OFFSETS["EFIELD"],
+        lambda t: applied_field_read(t) + TOLERANCE_OFFSETS["EFIELD"],
         optical0, optical1,
         ())
 
@@ -1329,7 +1523,7 @@ def cavity_gate_time(direction, source="hyperfine"):
         prep_h, prep_ops = optical_protocol([(0, PREP)])
         h = qt.QobjEvo([*transfer_couplings('write', float('inf')), H_anharm, *transmon_drive_terms(),
             [n,cavity_error], [Nt,delta_t], [Pr0,delta_r0], [Pr1,delta_r1],
-            [Pwrong_base,delta_wrong], *extra_atomic_terms(electric_field)]) + prep_h
+            [Pwrong_base,delta_wrong], *dressing_terms(electric_field)]) + prep_h
         cops = collapse_operators(_DISSIPATION_MODEL, flux, electric_field,
                 lambda t: optical_envelope(t,*PREP), lambda t: 0.) + prep_ops
         initial = qt.tensor(e, qt.basis(NC,0), h0).proj()
@@ -1382,7 +1576,7 @@ def selected_coupling_switch(direction, source="hyperfine"):
 
 
 def evolve_read(initial, noisy=True, source="hyperfine", step=MAX_STEP):
-    h_read, ts, stages, flux_read, voltage_read = retrieval_model(source)
+    h_read, ts, stages, flux_read, applied_field_read = retrieval_model(source)
     options = {"store_states": True, "atol": 1e-11, "rtol": 1e-9,
                "method": "dop853", "max_step": step, "nsteps": 100000}
     if not noisy and initial.isket:
@@ -1391,25 +1585,64 @@ def evolve_read(initial, noisy=True, source="hyperfine", step=MAX_STEP):
         rho = qt.ket2dm(initial) if initial.isket else initial
         result = stopping.solve(qt.mesolve, h_read, rho, ts, c_ops=read_c_ops(source) if noisy else [],
                             options=options)
-    return ts, result.states, stages, flux_read, voltage_read
+    return ts, result.states, stages, flux_read, applied_field_read
 
 
 def retrieval_initial(alpha, beta, source="hyperfine"):
-    pair = (h0, h1) if source == "hyperfine" else (r0, r1)
+    """Atomic memory input. With dressing on, a Rydberg input uses the dressed
+    states at the storage field and the storage start (write clock MAP[1])."""
+    if source == "hyperfine":
+        pair = (h0, h1)
+    elif DRESSED or DIRECT_DRESSED:
+        pair = dressed_rydberg_kets(electric_field(MAP[1]), MAP[1])
+    else:
+        pair = (r0, r1)
     atom = (alpha * pair[0] + beta * pair[1]).unit()
     return qt.tensor(g, qt.basis(NC, 0), atom)
 
 
+def storage_solver(noisy=True):
+    """Storage after mapping. All drives vanish after MAP, so the Hamiltonian is
+    constant, except that direct microwave dressing keeps oscillating at
+    f_mw - FC: then propagate it exactly over whole periods."""
+    collapse = parked_c_ops() if noisy else []
+    if DIRECT_DRESSED and _DIRECT_MW_DETUNING != 0:
+        amplitude = np.pi * _SETTINGS["DRESS_RABI_MHZ"]
+        drive = A(r1, r0)
+        frozen = direct_dressing_coefficient(MAP[1]) * drive
+        static = H(MAP[1]) - frozen - frozen.dag()
+        # Excitation number (transmon + cavity + r1) is conserved by the parked
+        # Hamiltonian and raised by the drive: in its rotating frame storage is
+        # constant again. Fall back to the slow dense Magnus map otherwise.
+        number = Nt + n + A(r1, r1)
+        try:
+            return RotatingFrameSolver(H(MAP[1]), static, drive, number,
+                                       _DIRECT_MW_DETUNING, collapse)
+        except ValueError as error:
+            print(f"Storage: rotating frame unavailable ({error}); "
+                  "using the periodic Magnus solver (slow).", flush=True)
+        return PeriodicSolver(static, drive, amplitude, _DIRECT_MW_DETUNING, collapse, MAP[1])
+    return ParkedSolver(H(MAP[1]), collapse)
+
+
 @lru_cache(maxsize=1)
 def parked_storage_solver():
-    """Reuse the constant parked Lindblad generator for independent inputs."""
-    return ParkedSolver(H(MAP[1]), parked_c_ops())
+    """Reuse the storage Lindblad propagation for independent inputs."""
+    return storage_solver(noisy=True)
+
+
+@lru_cache(maxsize=1)
+def _noiseless_periodic_storage():
+    return storage_solver(noisy=False)
 
 
 def hold_memory(initial, noisy=True):
     """Evolve the complete joint state at park for STORAGE, without resetting it."""
     if STORAGE == 0:
         return initial
+    if not noisy and DIRECT_DRESSED and _DIRECT_MW_DETUNING != 0:
+        rho = initial.proj() if initial.isket else initial
+        return _noiseless_periodic_storage().run(rho, [STORAGE]).states[-1]
     if not noisy:
         unitary = (-1j * H(MAP[1]) * STORAGE).expm()
         return unitary * initial if initial.isket else unitary * initial * unitary.dag()
@@ -1637,10 +1870,9 @@ def storage_fidelity_data():
     for noisy in (True, False):
         print(f"Storage fidelity: {'noisy' if noisy else 'ideal'} six-state sweep…",
               flush=True)
-        # All drives vanish after MAP; the remaining Hamiltonian is constant.
-        # Block propagation avoids a dense full-Liouvillian diagonalization.
-        parked = H(MAP[1])
-        solver = ParkedSolver(parked, parked_c_ops() if noisy else [])
+        # All drives vanish after MAP; the remaining Hamiltonian is constant
+        # (periodic with direct dressing). See storage_solver.
+        solver = storage_solver(noisy)
         values, atomic_values = [], []
         for index, target in enumerate(inputs, start=1):
             print(f"  input {index}/6", flush=True)
@@ -1767,7 +1999,7 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
             atomic_storage_effect(target), initial)))
     else:
         initial = stored_retrieval_initial(alpha, beta, source)
-    ts, states, stages, flux_read, voltage_read = evolve_read(initial, source=source)
+    ts, states, stages, flux_read, applied_field_read = evolve_read(initial, source=source)
     raw, joint, coherence = read_metrics(states, target)
     multilevel_dynamics = multilevel_summary(states)
     write_multilevel = multilevel_summary(write_states) if roundtrip else None
@@ -1836,25 +2068,25 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
     grid = (fig.add_gridspec(summary_row + 1, 2) if roundtrip
             else fig.add_gridspec(4, 2, height_ratios=(1, 1, 1, .13)))
     flux_axis = fig.add_subplot(grid[0, 0])
-    voltage_axis = flux_axis.twinx()
+    field_axis = flux_axis.twinx()
     detuning_axis = fig.add_subplot(grid[0, 1])
     performance_axis = fig.add_subplot(grid[summary_row, 0])
     flux_line, = flux_axis.plot(ts, [flux_read(t) for t in ts],
                                color="tab:blue", label="Flux (left axis)", zorder=3)
-    voltage_line, = voltage_axis.plot(ts, [voltage_read(t) for t in ts],
+    field_line, = field_axis.plot(ts, [applied_field_read(t) for t in ts],
                                      color="tab:orange", linestyle="--",
-                                     label="Voltage (right axis)", zorder=2)
+                                     label="Field (right axis)", zorder=2)
     flux_axis.set_ylabel("Flux / flux quantum", color="tab:blue")
-    voltage_axis.set_ylabel("Electrode voltage (V)", color="tab:orange")
+    field_axis.set_ylabel("Electric field (V/cm)", color="tab:orange")
     flux_axis.tick_params(axis="y", colors="tab:blue")
-    voltage_axis.tick_params(axis="y", colors="tab:orange")
+    field_axis.tick_params(axis="y", colors="tab:orange")
     flux_axis.spines["left"].set_color("tab:blue")
-    voltage_axis.spines["right"].set_color("tab:orange")
-    flux_axis.set_title("Flux and voltage control")
-    voltage_axis.legend(handles=[flux_line, voltage_line], loc="upper center",
+    field_axis.spines["right"].set_color("tab:orange")
+    flux_axis.set_title("Flux and electric-field control")
+    field_axis.legend(handles=[flux_line, field_line], loc="upper center",
                         bbox_to_anchor=(0.5, 0.88), ncol=2, fontsize=8,
                         framealpha=1)
-    fields = np.asarray([voltage_read(t) / GAP_CM + STRAY_FIELD for t in ts])
+    fields = np.asarray([applied_field_read(t) for t in ts])
     transmon_detuning = np.asarray([transmon_frequency(flux_read(t)) - FC for t in ts])
     atom_detuning = atom_detuning_MHz(fields, offsets=False)
     detuning_axis.plot(ts, transmon_detuning, color="tab:blue", label="Transmon")
@@ -1967,7 +2199,8 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
                          (Ph1, "h1"), (Pwrong, "Unwanted Rydberg total"), (Plost, "Loss")):
             populations.plot(case_ts, np.real(qt.expect(op, case_states)), label=name)
         populations.set(ylabel="Population / photon number", title=label)
-        plot_resolved_populations(populations, case_ts, case_states)
+        plot_resolved_populations(populations, case_ts, case_states, field=applied_field_read,
+                                  time_offset=read_microwave_offset())
     if bands:
         tolerance_bands.draw(bands, flux_axis, detuning_axis, population_axes[0], read=True)
     # Match population scales without assuming photon number is bounded by one.
@@ -2006,7 +2239,7 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
                       "storage_duration_us": STORAGE,
                       "time_origin": "Retrieval begins at zero AFTER storage; initial state already includes the hold.",
                       **({"write_and_storage_time_origin": "Beginning of writing."} if roundtrip else {}),
-                      "units": "time us; detuning MHz; flux Phi/Phi0; voltage V; populations/fidelity/coherence dimensionless",
+                      "units": "time us; detuning MHz; flux Phi/Phi0; electric field V/cm; populations/fidelity/coherence dimensionless",
                       "fidelity_definition": "Unconditional joint target overlap; no phase correction; no postselection.",
                       "basis_evaluation": "After storage and retrieval; independent atomic inputs unless roundtrip."},
             summary={"tolerance_ranges": bands["summary"] if bands else None,
@@ -2029,7 +2262,7 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
                         raw_transmon_overlap=raw,
                         transmon_coherence_2abs_rho_g_e=coherence, **multilevel_metrics(states), **dict(zip(names, nominal_pops))),
                     "controls": trace(ts, flux_Phi_over_Phi0=[flux_read(t) for t in ts],
-                        electrode_voltage_V=[voltage_read(t) for t in ts],
+                        electric_field_V_per_cm=[applied_field_read(t) for t in ts],
                         transmon_coupling_enabled=[float(_READ_GATE_TIME is None or t >= _READ_GATE_TIME) for t in ts],
                         transmon_detuning_MHz=transmon_detuning, atom_detuning_MHz=atom_detuning)},
             basis={"input_labels": labels, "joint_output_labels": ["g,0,h0", "e,0,h0", "wrong_rydberg", "remaining_other"],
@@ -2053,7 +2286,6 @@ def paper_figure(save=False, show=True):
     span = 3.0 / abs(K_R1-K_R0)
     fields = np.sqrt(np.linspace(max(0.0,E_SWAP**2-span),E_SWAP**2+span,401))
     detunings = atom_detuning_MHz(fields, offsets=False)
-    volts = GAP_CM * (fields - STRAY_FIELD)
     eigenvalues, atom_weights = [], []
     dt = F_T_PARK - FC
     for field, da in zip(fields, detunings):
@@ -2066,19 +2298,22 @@ def paper_figure(save=False, show=True):
         atom_weights.append([abs(v.full()[2, 0])**2 for v in vectors[:2]])
     eigenvalues, atom_weights = np.asarray(eigenvalues), np.asarray(atom_weights)
     gap_index = np.argmin(eigenvalues[:,1] - eigenvalues[:,0])
-    v_res = volts[gap_index]
+    e_res = fields[gap_index]
 
-    # (c) Full-system exchange at constant voltages; no optical drive.
+    # (c) Full-system exchange at constant fields; no optical drive.
     # Initial |g,1,r0>. Includes the same transmon, cavity and atomic losses.
     ts = np.linspace(0, 1.5, 601)
     psi = qt.tensor(g, qt.basis(NC, 1), r0)
     populations = []
     for field in (E_SWAP, E_PARK):
-        H = (qt.QobjEvo(coupling_terms(lambda t: field))(0) + H_anharm + TWOPI * dt * Nt
-             + TWOPI * atomic_energy_MHz("r0", field, offsets=False) * Pr0
-             + TWOPI * atomic_energy_MHz("r1", field, offsets=False) * Pr1
-             + TWOPI * atomic_energy_MHz("wrong", field, offsets=False) * Pwrong_base
-             + sum((op * coeff(0) for op, coeff in extra_atomic_terms(lambda t: field)), 0*Pr0))
+        H = qt.QobjEvo([
+            qt.QobjEvo(coupling_terms(lambda t: field))(0) + H_anharm + TWOPI * dt * Nt
+            + TWOPI * atomic_energy_MHz("r0", field, offsets=False) * Pr0
+            + TWOPI * atomic_energy_MHz("r1", field, offsets=False) * Pr1
+            + TWOPI * atomic_energy_MHz("wrong", field, offsets=False) * Pwrong_base
+            + sum((TWOPI * atomic_energy_MHz("dress", field, offsets=False) * Pdress + H_dress,)
+                  if DRESSED else (), 0 * Pr0),
+            *(dressing_terms(lambda t: field) if DIRECT_DRESSED else ())])
         result = stopping.solve(qt.mesolve,
             H, qt.ket2dm(psi), ts, c_ops=protocol_c_ops(
                 lambda t: PHI_PARK, lambda t: field, lambda t: 0., lambda t: 0.), e_ops=[Pr1],
@@ -2129,28 +2364,27 @@ def paper_figure(save=False, show=True):
         axes.append(fig.add_subplot(gs[1,1],projection="3d"))
         axes.append(fig.add_subplot(gs[1,2]))
         blue, dark = "#3346c8","#303030"
-        # Voltage shown in mV for readable offsets near the crossing.
-        x = volts*1000
+        x = fields
         ax=axes[0]
         ax.plot(x,eigenvalues[:,0],color=dark,label="Lower dressed branch")
         ax.plot(x,eigenvalues[:,1],color=blue,ls="--",label="Upper dressed branch")
-        ax.axvline(v_res*1000,color="gray",lw=.8,ls=":")
-        ax.set(xlabel="Electrode bias (mV)",ylabel="Relative energy / h (MHz)",
+        ax.axvline(e_res,color="gray",lw=.8,ls=":")
+        ax.set(xlabel="Total electric field (V/cm)",ylabel="Relative energy / h (MHz)",
                title="Dressed energy spectrum")
         ax.legend(fontsize=8,loc="upper left")
 
         ax=axes[1]
         ax.plot(x,atom_weights[:,0],color=dark,label="Lower branch")
         ax.plot(x,atom_weights[:,1],color=blue,ls="--",label="Upper branch")
-        ax.axvline(v_res*1000,color="gray",lw=.8,ls=":")
-        ax.set(xlabel="Electrode bias (mV)",
+        ax.axvline(e_res,color="gray",lw=.8,ls=":")
+        ax.set(xlabel="Total electric field (V/cm)",
                ylabel=r"Atomic excitation weight $|\langle g,0,r_1|\psi_k\rangle|^2$",
                title="Atom-photon hybridization",ylim=(-.03,1.03))
         ax.legend(fontsize=8)
 
         ax=axes[2]
         ax.plot(ts,populations[0],color=blue,ls="--",
-                label="Configured swap bias")
+                label="Configured swap field")
         ax.plot(ts,populations[1],color=dark,label="Atom parked / detuned")
         ax.axvline(np.pi/(2*G_AC),color="gray",lw=.8,ls=":")
         ax.set(xlabel="Interaction time (us)",ylabel=r"$P(r_1)$",
@@ -2188,8 +2422,8 @@ def paper_figure(save=False, show=True):
         ax.set_title("State-transfer protocol",pad=12)
         xx=[.10,.36,.62,.88]
         for yy,names,labels in [
-            (.76,["T","C","R","H"],["Flux","Bias voltage","Lasers"]),
-            (.36,["T","C","R","H"],["Flux","Bias voltage","Lasers"])]:
+            (.76,["T","C","R","H"],["Flux","Electric field","Lasers"]),
+            (.36,["T","C","R","H"],["Flux","Electric field","Lasers"])]:
             for xpos,name in zip(xx,names):
                 box=FancyBboxPatch((xpos-.065,yy-.065),.13,.13,
                     boxstyle="round,pad=0.01",transform=ax.transAxes,
@@ -2234,7 +2468,7 @@ def paper_figure(save=False, show=True):
             fig.savefig(output.with_suffix(".png"),dpi=200)
             fig.savefig(output.with_suffix(".svg"))
     if save:
-        np.savez(output.with_suffix(".npz"),voltage_V=volts,
+        np.savez(output.with_suffix(".npz"),field_V_per_cm=fields,
                  energy_MHz=eigenvalues,atom_weight=atom_weights,
                  exchange_time_us=ts,exchange_probabilities=populations,
                  prep_duration_us=durations,prep_final_populations=prep,
@@ -2381,6 +2615,131 @@ def simultaneous_main(save=False, direction="write"):
     return results
 
 
+def protocol_finals(source="hyperfine", label="Bloch sphere"):
+    """Standard write and read timing, then the four tomography outputs of each."""
+    work = progress.transfer_stages(_SETTINGS)
+    finals = {}
+    for index, mode in enumerate(("write", "read")):
+        with progress.scope(index/2, (index+1)/2, f"{label}: {mode}"):
+            if mode == "write":
+                prepare_write_timing(work)
+            else:
+                prepare_read_timing(work, source)
+            finals[mode] = bloch_sphere_finals(mode, source)
+    return finals
+
+
+def bloch_sphere_figure(source="hyperfine", save=False):
+    """Fidelity of every pure transmon-qubit input, for write and for read."""
+    results = []
+    for mode, finals in protocol_finals(source).items():
+        matrix = bloch_fidelity_matrix(finals, mode)
+        # The sphere average equals the six-state mean; check the reconstruction.
+        average = matrix[0, 0] + np.trace(matrix[1:, 1:]) / 3
+        six = _six_state_mean(finals, mode)
+        assert abs(average - six) < 1e-6, (average, six)
+        results.append((mode, matrix, average))
+
+    theta, phi = np.meshgrid(np.linspace(0, np.pi, 91), np.linspace(0, 2*np.pi, 181), indexing="ij")
+    maps = [bloch_fidelity(matrix, theta, phi) for _, matrix, _ in results]
+    vmin = min(float(m.min()) for m in maps)
+    vmax = 1.0 if vmin < 1 - 1e-9 else vmin + 1e-9
+    norm = matplotlib.colors.Normalize(vmin=vmin, vmax=vmax)
+    cmap = plt.get_cmap("viridis")
+    x, y, z = np.sin(theta)*np.cos(phi), np.sin(theta)*np.sin(phi), np.cos(theta)
+
+    fig = plt.figure(figsize=(11, 5.4))
+    fig.canvas.manager.set_window_title("Bloch-sphere transfer fidelity")
+    titles = {"write": "Transmon → atom\n(write, before storage)",
+              "read": f"Atom ({source}) → transmon\n(read, after {STORAGE:g} µs storage)"}
+    for column, ((mode, matrix, average), fidelity) in enumerate(zip(results, maps)):
+        ax = fig.add_subplot(1, 2, column + 1, projection="3d")
+        ax.plot_surface(x, y, z, facecolors=cmap(norm(fidelity)), rstride=1, cstride=1,
+                        linewidth=0, antialiased=False, shade=False)
+        for label, point in (("|g⟩", (0, 0, 1.18)), ("|e⟩", (0, 0, -1.25))):
+            ax.text(*point, label, ha="center", fontsize=9)
+        worst = np.unravel_index(np.argmin(fidelity), fidelity.shape)
+        ax.set(xlabel="X", ylabel="Y", zlabel="Z", xlim=(-1, 1), ylim=(-1, 1), zlim=(-1, 1))
+        ax.set_box_aspect((1, 1, 1))
+        ax.view_init(elev=25, azim=-60)
+        ax.set_title(f"{titles[mode]}\nmean {average:.2%}, max {fidelity.max():.2%}\n"
+                     f"min {fidelity.min():.2%} "
+                     f"(ϑ={np.rad2deg(theta[worst]):.0f}°, φ={np.rad2deg(phi[worst]):.0f}°)",
+                     fontsize=9)
+        print(f"{mode}: sphere-mean joint fidelity {average:.6f}; min {fidelity.min():.6f}; "
+              f"max {fidelity.max():.6f}", flush=True)
+    fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap), ax=fig.axes,
+                 shrink=.7, pad=.04, label="Joint fidelity (unconditional, no phase correction)")
+    if save:
+        output = Path(__file__).with_name("hybrid_bloch_fidelity.png")
+        fig.savefig(output, dpi=200)
+        np.savez(output.with_suffix(".npz"), theta_rad=theta, phi_rad=phi,
+                 write_fidelity=maps[0], read_fidelity=maps[1],
+                 write_matrix=results[0][1], read_matrix=results[1][1])
+        print(f"Plot saved to {output}", flush=True)
+    return results
+
+
+def _density_heatmap(ax, values, labels, title, ideal_cells=()):
+    image = ax.imshow(values, cmap="RdBu_r", vmin=-.5, vmax=.5)
+    for i in range(4):
+        for j in range(4):
+            value = values[i, j]
+            ax.text(j, i, f"{value:+.3f}" if abs(value) >= 5e-4 else "0",
+                    ha="center", va="center", fontsize=8,
+                    color="white" if abs(value) > .3 else "black")
+    for i, j in ideal_cells:
+        ax.add_patch(Rectangle((j-.5, i-.5), 1, 1, fill=False,
+                               edgecolor="black", linewidth=1.6))
+    ax.set_xticks(range(4), labels, fontsize=8)
+    ax.set_yticks(range(4), labels, fontsize=8)
+    ax.tick_params(length=0)
+    ax.set_title(title, fontsize=10)
+    return image
+
+
+def entanglement_figure(source="hyperfine", save=False):
+    """Transfer half of a Bell pair with an ideal reference qubit R."""
+    results = {}
+    for mode, finals in protocol_finals(source, "Entanglement transfer").items():
+        results[mode] = metrics = entanglement_metrics(finals, mode)
+        print(f"{mode}: Bell-state fidelity {metrics['bell_fidelity']:.6f}; "
+              f"concurrence {metrics['concurrence_unconditional']:.6f} (unconditional), "
+              f"{metrics['concurrence_in_logical_subspace']:.6f} (in logical subspace); "
+              f"logical-subspace probability {metrics['logical_probability']:.6f}; "
+              f"coherence phase {metrics['coherence_phase_deg']:+.1f} deg", flush=True)
+    labels = {"write": ["0,h0", "0,h1", "1,h0", "1,h1"], "read": ["0,g", "0,e", "1,g", "1,e"]}
+    titles = {"write": "Transmon → atom (write, before storage)",
+              "read": f"Atom ({source}) → transmon (read, after {STORAGE:g} µs storage)"}
+    bell_cells = ((0, 0), (0, 3), (3, 0), (3, 3))
+    fig = plt.figure(figsize=(9.5, 9.5))
+    fig.canvas.manager.set_window_title("Entanglement transfer")
+    rows = fig.subfigures(2, 1, hspace=.04)
+    for row, (mode, metrics) in zip(rows, results.items()):
+        rho = metrics["state"]
+        row.suptitle(f"{titles[mode]}\nBell fidelity {metrics['bell_fidelity']:.2%}   ·   "
+                     f"concurrence {metrics['concurrence_unconditional']:.3f}   ·   "
+                     f"coherence phase {metrics['coherence_phase_deg']:+.1f}°\n"
+                     f"in logical subspace {metrics['logical_probability']:.2%} "
+                     f"(concurrence there {metrics['concurrence_in_logical_subspace']:.3f})",
+                     fontsize=10)
+        axes = row.subplots(1, 2)
+        image = _density_heatmap(axes[0], rho.real, labels[mode], "Re ρ", bell_cells)
+        _density_heatmap(axes[1], rho.imag, labels[mode], "Im ρ")
+        row.colorbar(image, ax=axes, shrink=.8, pad=.03)
+    fig.text(.5, .005, "Input (|0⟩_R|g⟩ + |1⟩_R|e⟩)/√2 with an ideal idle reference qubit R; labels R,memory. "
+             "Framed: ideal Bell entries (0.5).\nUnconditional, no phase correction; leaked weight counts as error. "
+             "Coherence phase = arg ⟨00|ρ|11⟩ (ideal 0°).",
+             ha="center", va="bottom", fontsize=8)
+    if save:
+        output = Path(__file__).with_name("hybrid_entanglement_transfer.png")
+        fig.savefig(output, dpi=200)
+        np.savez(output.with_suffix(".npz"), **{f"{mode}_{key}": value for mode, metrics in results.items()
+                                                 for key, value in metrics.items()})
+        print(f"Plot saved to {output}", flush=True)
+    return results
+
+
 def all_figures(save=False):
     """Build the two compact windows before a single blocking show call."""
     jobs = [
@@ -2436,6 +2795,8 @@ if __name__ == "__main__":
     parser.add_argument("--config", help="JSON object of parameter overrides.")
     parser.add_argument("--assistant-output", help="Directory for run-specific numerical assistant reports.")
     parser.add_argument("--write-only", action="store_true", help="Only the transmon-to-atom transfer figure.")
+    parser.add_argument("--bloch-sphere", action="store_true", help="Fidelity of every pure qubit input on the Bloch sphere.")
+    parser.add_argument("--entanglement", action="store_true", help="Transfer half of a Bell pair with an ideal reference qubit.")
     args = parser.parse_args()
     if _OPTICAL_SPEC and (args.paper_figure or args.write_paper_figure or args.leakage_scan):
         parser.error("Isolated three-level summary scans require OPTICAL_SCHEME={}; use --write-only, --retrieve, --roundtrip or --simultaneous for physical optics.")
@@ -2444,7 +2805,7 @@ if __name__ == "__main__":
     progress.enable(args.progress or os.environ.get("HYBRID_SIM_PROGRESS")=="1")
     _ASSISTANT_OUTPUT = args.assistant_output
     selected_modes = sum((args.paper_figure, args.retrieve, args.roundtrip,
-                          args.leakage_scan, args.all_figures, args.write_paper_figure, args.write_only, args.tolerance_scan, args.simultaneous, args.parameter_sweep, bool(args.sweep_point), bool(args.control_study)))
+                          args.leakage_scan, args.all_figures, args.write_paper_figure, args.write_only, args.bloch_sphere, args.entanglement, args.tolerance_scan, args.simultaneous, args.parameter_sweep, bool(args.sweep_point), bool(args.control_study)))
     if selected_modes > 1:
         parser.error("Choose one figure mode, or use --all-figures.")
     if not args.control_study and any(value is not None for value in (
@@ -2501,6 +2862,10 @@ if __name__ == "__main__":
             all_figures(save=args.save)
         elif args.write_only:
             main(check=args.check, save=args.save)
+        elif args.bloch_sphere:
+            bloch_sphere_figure(args.source, save=args.save)
+        elif args.entanglement:
+            entanglement_figure(args.source, save=args.save)
         elif args.write_paper_figure:
             write_paper_figure(save=args.save, show=False)
         elif args.paper_figure:

@@ -28,6 +28,10 @@ def validate_changes(changes, baseline, mode):
         raise ValueError('Unsupported parameter value type.')
     baseline = validate(baseline)
     candidate = validate({**baseline, **changes})
+    removed = changes.keys() - candidate.keys()
+    if removed:
+        raise ValueError('A proposal keeps the device basis fixed. Removed settings: '
+                         + ', '.join(sorted(removed)))
     from assistant_search import locked_controls
     locked=locked_controls(baseline)
     modified=[key for key,value in locked.items() if candidate[key]!=value]

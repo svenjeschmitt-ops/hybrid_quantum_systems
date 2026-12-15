@@ -7,17 +7,15 @@ carrier frequencies and sin-squared pulse durations 1/OMEGA and 1/OMEGA_1
 in microseconds. Both mapping pulses start together and the stage ends after
 the longer pulse.
 
-For each arm, enter both OPTICAL_TRANSITION_0/1 and OPTICAL_MAPPING_0/1 in
-MHz or leave both as auto. The transition value is the measured effective
-h-to-Rydberg frequency at zero electric field; the mapping value is the fixed
-effective two-photon frequency. At field E the nominal transition is
-f_transition(0) + K_Rj E^2, assuming the hyperfine Stark shift is negligible.
-The mapping frequency stays fixed when the electric field changes. With auto
-settings the effective carrier follows the nominal transition at the laser-on
-field. Legacy nonzero offsets are incorporated into an explicit mapping
-frequency; auto-mode legacy offsets require the user to enter frequencies.
+For each arm, OPTICAL_DETUNING_0/1 (MHz, default 0) is the effective
+two-photon laser frequency minus the h-to-Rydberg transition, evaluated at the
+field where the optical pulses run (the park field, or the interaction field
+with a constant field). Zero means resonant. Only this difference enters the
+rotating-frame Hamiltonian, so no absolute optical frequency is needed.
+Saved settings with the former OPTICAL_TRANSITION_0/1 and OPTICAL_MAPPING_0/1
+pairs load as mapping - transition - K_Rj E_park^2 (plus any legacy offset).
 
-The same effective mapping carrier applies to preparation, write and read. The
+The same effective detuning applies to preparation, write and read. The
 solver removes absolute carrier frequencies using a rotating frame. Entered
 frequencies do not identify the atom, calculate the two individual lasers, or
 include hyperfine field shifts, intermediate-state light shifts or spontaneous

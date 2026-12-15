@@ -35,7 +35,7 @@ class PulsePreview:
         self.figure = Figure(figsize=(6.5, 4.6), dpi=100, layout='constrained')
         self.figure.get_layout_engine().set(h_pad=0.06, hspace=0.08)
         self.axes = self.figure.subplots(3, 1, sharex=True)
-        self.voltage_axis = self.axes[0].twinx()
+        self.field_axis = self.axes[0].twinx()
         self.canvas = FigureCanvasTkAgg(self.figure, master=parent)
         self.canvas.get_tk_widget().grid(row=2, column=0, sticky='nsew')
         toolbar_frame = ttk.Frame(parent)
@@ -146,12 +146,12 @@ class PulsePreview:
         """Keep labels compact enough to fit beside each short subplot."""
         for axis, text in zip(self.axes, ('Flux\nΦ/Φ₀', 'Detuning\nMHz', 'Rabi\nMHz')):
             axis.set_ylabel(text, fontsize=8, rotation=0, ha='right', va='center', labelpad=5)
-        self.voltage_axis.set_ylabel('Voltage\nV', fontsize=8, rotation=0, ha='left', va='center', labelpad=5)
-        self.voltage_axis.yaxis.set_label_position('right')
-        self.voltage_axis.yaxis.tick_right()
+        self.field_axis.set_ylabel('Field\nV/cm', fontsize=8, rotation=0, ha='left', va='center', labelpad=5)
+        self.field_axis.yaxis.set_label_position('right')
+        self.field_axis.yaxis.tick_right()
 
     def draw_empty(self, message):
-        for axis in (*self.axes, self.voltage_axis):
+        for axis in (*self.axes, self.field_axis):
             axis.clear()
         self.set_axis_labels()
         self.axes[2].set_xlabel('Time (ns)')
@@ -161,12 +161,12 @@ class PulsePreview:
     def draw(self):
         data = self.controls
         times = np.asarray(data['time_us'])*1000
-        for axis in (*self.axes, self.voltage_axis):
+        for axis in (*self.axes, self.field_axis):
             axis.clear()
         flux_line, = self.axes[0].plot(times, data['flux'], color='tab:blue', label='Flux')
-        voltage_line, = self.voltage_axis.plot(times, data['voltage'], '--', color='tab:orange', label='Voltage')
+        field_line, = self.field_axis.plot(times, data['field'], '--', color='tab:orange', label='Field')
         self.set_axis_labels()
-        self.axes[0].legend(handles=[flux_line, voltage_line], loc='upper right', fontsize=7, ncol=2)
+        self.axes[0].legend(handles=[flux_line, field_line], loc='upper right', fontsize=7, ncol=2)
         for name in ('preparation', 'mapping'):
             start, end = data['stages'][name]
             self.axes[0].axvspan(start*1000, end*1000, alpha=.09, color='tab:green')
@@ -204,7 +204,7 @@ class PulsePreview:
         self.inspect_time()
 
     def click_time(self, event):
-        if event.inaxes in (*self.axes, self.voltage_axis) and event.xdata is not None and not self.toolbar.mode:
+        if event.inaxes in (*self.axes, self.field_axis) and event.xdata is not None and not self.toolbar.mode:
             self.cursor_ns.set(max(0., min(float(event.xdata), float(self.time_slider['to']))))
             self.inspect_time()
 
@@ -217,7 +217,7 @@ class PulsePreview:
         for cursor in getattr(self, 'cursors', []):
             cursor.set_xdata([t, t])
         data = self.controls
-        text = (f"t={t:.3f} ns   Φ/Φ₀={data['flux'][index]:.5f}   V={data['voltage'][index]:.5f} V   "
+        text = (f"t={t:.3f} ns   Φ/Φ₀={data['flux'][index]:.5f}   E={data['field'][index]:.5f} V/cm   "
                 f"ΔT={data['transmon_detuning'][index]:+.2f} MHz   ΔA={data['atom_detuning'][index]:+.2f} MHz")
         self.readout.set(text)
         self.canvas.draw_idle()

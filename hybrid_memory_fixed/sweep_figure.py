@@ -22,7 +22,7 @@ class SweepFigure:
                                         top=.91, hspace=.55, wspace=.32,
                                         height_ratios=(1, 1, 1.15))
         self.control_axis = self.figure.add_subplot(grid[0, 0])
-        self.voltage_axis = self.control_axis.twinx()
+        self.field_axis = self.control_axis.twinx()
         self.detuning_axis = self.figure.add_subplot(grid[0, 1])
         self.population_axis = self.figure.add_subplot(grid[1, :])
         self.summary_axis = self.figure.add_subplot(grid[2, 0])
@@ -76,20 +76,25 @@ class SweepFigure:
         dynamics = payload['traces']['selected_input_dynamics']
         metadata = payload['metadata']
         basis = payload['basis_outputs']
-        for ax in (self.control_axis, self.voltage_axis, self.detuning_axis,
+        for ax in (self.control_axis, self.field_axis, self.detuning_axis,
                    self.population_axis, self.summary_axis, self.basis_axis):
             ax.clear()
         x, series = controls['time_us'], controls['series']
         flux, = self.control_axis.plot(x, series['flux_Phi_over_Phi0'], color='tab:blue', label='Flux (left axis)')
-        voltage, = self.voltage_axis.plot(x, series['electrode_voltage_V'], '--', color='tab:orange', label='Voltage (right axis)')
-        self.control_axis.set(title='Flux and voltage control', ylabel='Flux / flux quantum')
-        self.voltage_axis.set_ylabel('Electrode voltage (V)', color='tab:orange')
-        self.voltage_axis.yaxis.set_label_position('right')
-        self.voltage_axis.yaxis.tick_right()
+        # Sweeps saved before the field-only inputs stored the electrode voltage.
+        if 'electric_field_V_per_cm' in series:
+            values, name, label = series['electric_field_V_per_cm'], 'Field', 'Electric field (V/cm)'
+        else:
+            values, name, label = series['electrode_voltage_V'], 'Voltage', 'Electrode voltage (V)'
+        field, = self.field_axis.plot(x, values, '--', color='tab:orange', label=f'{name} (right axis)')
+        self.control_axis.set(title='Flux and electric-field control', ylabel='Flux / flux quantum')
+        self.field_axis.set_ylabel(label, color='tab:orange')
+        self.field_axis.yaxis.set_label_position('right')
+        self.field_axis.yaxis.tick_right()
         self.control_axis.yaxis.label.set_color('tab:blue')
         self.control_axis.tick_params(axis='y', colors='tab:blue')
-        self.voltage_axis.tick_params(axis='y', colors='tab:orange')
-        self.voltage_axis.legend(handles=[flux, voltage], loc='upper center', ncol=2, fontsize=8)
+        self.field_axis.tick_params(axis='y', colors='tab:orange')
+        self.field_axis.legend(handles=[flux, field], loc='upper center', ncol=2, fontsize=8)
         self.detuning_axis.plot(x, series['transmon_detuning_MHz'], label='Transmon', color='tab:blue')
         self.detuning_axis.plot(x, series['atom_detuning_MHz'], '--', label='Atom', color='tab:orange')
         self.detuning_axis.axhline(0, color='gray', alpha=.5, linewidth=.7)
