@@ -8,6 +8,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 from pulse_preview import control_preview
+from control_plot import microwave_label, plot_atom_control
 
 
 class PulsePreview:
@@ -164,8 +165,8 @@ class PulsePreview:
         for axis in (*self.axes, self.field_axis):
             axis.clear()
         flux_line, = self.axes[0].plot(times, data['flux'], color='tab:blue', label='Flux')
-        field_line, = self.field_axis.plot(times, data['field'], '--', color='tab:orange', label='Field')
         self.set_axis_labels()
+        field_line, _ = plot_atom_control(self.field_axis, times, data['field'], data['settings'], compact=True)
         self.axes[0].legend(handles=[flux_line, field_line], loc='upper right', fontsize=7, ncol=2)
         for name in ('preparation', 'mapping'):
             start, end = data['stages'][name]
@@ -180,6 +181,9 @@ class PulsePreview:
         self.axes[2].plot(times, data['optical1'], '--', label='h1 ↔ r1', color='tab:purple')
         if data['direction'] == 'write' and data['settings']['OMEGA_EF']:
             self.axes[2].plot(times, data['transmon_ef'], '-.', label='e ↔ f', color='tab:red')
+        if data['settings']['DRESS_ENABLED'] and np.any(data['field']):
+            self.axes[2].axhline(data['settings']['DRESS_RABI_MHZ'], color='tab:orange',
+                                 linestyle='--', label=microwave_label(data['settings']))
         self.axes[2].legend(loc='upper right', ncol=2, fontsize=7)
         self.axes[2].set_xlabel('Time (ns)', fontsize=8)
         self.cursors = []
@@ -219,6 +223,9 @@ class PulsePreview:
         data = self.controls
         text = (f"t={t:.3f} ns   Φ/Φ₀={data['flux'][index]:.5f}   E={data['field'][index]:.5f} V/cm   "
                 f"ΔT={data['transmon_detuning'][index]:+.2f} MHz   ΔA={data['atom_detuning'][index]:+.2f} MHz")
+        if data['settings']['DRESS_ENABLED']:
+            text += f"   {microwave_label(data['settings'])}   Ω/2π={data['settings']['DRESS_RABI_MHZ']:.3g} MHz"
+            text += f"   Peak field={data['settings']['DRESS_FIELD_V_PER_M']:.6g} V/m"
         self.readout.set(text)
         self.canvas.draw_idle()
 

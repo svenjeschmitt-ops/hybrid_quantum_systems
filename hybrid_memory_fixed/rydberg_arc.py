@@ -193,75 +193,6 @@ def merit(c, omega):
             * min(1.0, abs(c["split"]) / omega))
 
 
-def design_dressing(finder, pair, base, detuning_target, field, dress_detuning, target_choice):
-    """Microwave dressing that puts the dressed r0 -> r1 transition at
-    FC + detuning_target with the static field fixed at `field` (V/cm).
-
-    For each auxiliary level dipole-coupled to the dressed level, choose the
-    dressing detuning |Delta| = dress_detuning and solve the Rabi frequency
-    from the exact two-level shift (sqrt(Delta^2 + Omega^2) - |Delta|)/2.
-    """
-    fc = base["FC"]
-    bare = pair["f0"] + (pair["k1"] - pair["k0"]) * field**2
-    needed = fc + detuning_target - bare  # shift of the transition (MHz)
-    targets = ("r0", "r1") if target_choice == "auto" else (target_choice,)
-    others = [pair["r0"], pair["r1"], pair["wrong"]]
-    options = []
-    for name in targets:
-        state = pair[name]
-        mj = finder.mj + (finder.q if name == "r1" else 0)
-        k_t = pair["k0"] if name == "r0" else pair["k1"]
-        shift = needed if name == "r1" else -needed  # level shift of the target
-        if shift == 0:
-            continue
-        n, l, j = state
-        for la in (l - 1, l + 1):
-            if la < 0 or la > 2:
-                continue
-            for na in range(n - 3, n + 4):
-                for ja in j_values(la):
-                    aux = (na, la, ja)
-                    if na < MIN_N[la] or aux in others or abs(ja - j) > 1 or abs(mj) > ja:
-                        continue
-                    d = abs(finder.dipole(state, mj, aux, mj, 0))  # pi microwave
-                    if d == 0:
-                        continue
-                    split = finder.frequency_MHz(state, aux)
-                    k_a = finder.stark(aux, mj)[0]
-                    # A level shift of sign s needs the auxiliary on the opposite side.
-                    delta = -math.copysign(dress_detuning, shift)
-                    rabi = math.sqrt((2*abs(shift) + dress_detuning)**2 - dress_detuning**2)
-                    frequency = math.copysign(1, split) * (split + (k_a - k_t)*field**2 - delta)
-                    if frequency <= 0:
-                        continue
-                    # Other one-photon transitions the dressing field could drive.
-                    clashes = []
-                    for src in others:
-                        for lb in (src[1] - 1, src[1] + 1):
-                            if lb < 0 or lb > 3:
-                                continue
-                            for nb in range(src[0] - 4, src[0] + 5):
-                                for jb in j_values(lb):
-                                    dst = (nb, lb, jb)
-                                    if nb < MIN_N[lb] or abs(jb - src[2]) > 1 or (src == state and dst == aux):
-                                        continue
-                                    off = abs(abs(finder.frequency_MHz(src, dst)) - frequency)
-                                    if off < rabi + 100:
-                                        clashes.append(f"{label(*src)}->{label(*dst)} ({off:.0f} MHz off)")
-                    cavity_gap = abs(frequency - fc)
-                    admixture = (1 - dress_detuning/math.hypot(dress_detuning, rabi))/2
-                    options.append(dict(
-                        target=name, aux=aux, split=split, k_aux=k_a, d=d, rabi=rabi,
-                        frequency=frequency, delta=delta, admixture=admixture,
-                        field_V_per_m=rabi/(DIPOLE_TO_MHZ*d), clashes=clashes,
-                        cavity_gap=cavity_gap, tau=None))
-    for o in options:
-        o["tau"] = finder.lifetime_us(o["aux"]) if not o["clashes"] and o["cavity_gap"] > 500 else None
-    usable = [o for o in options if o["tau"] is not None]
-    usable.sort(key=lambda o: (o["field_V_per_m"], -o["tau"]))
-    return needed, options, usable
-
-
 def settings_for(c, base, keep_coupling=False):
     """Full settings: base config with the ARC-derived atomic block.
 
@@ -316,12 +247,6 @@ def main():
                    help="Rescale E_ZPF_V_PER_M so g_AC stays at the base config's value.")
     p.add_argument("--swap-detuning", type=float,
                    help="Atom-cavity detuning at the swap field (MHz); default: the base config's value.")
-    p.add_argument("--dress", choices=("none", "r0", "r1", "auto"), default="none",
-                   help="Design continuous microwave dressing of r0, r1 or the better of both.")
-    p.add_argument("--dress-field", type=float, default=0.0,
-                   help="Static total field with dressing (V/cm); 0 removes first-order field sensitivity.")
-    p.add_argument("--dress-detuning", type=float, default=1000.0,
-                   help="|Delta| of the dressing microwave from the auxiliary transition (MHz).")
     p.add_argument("--top", type=int, default=10)
     p.add_argument("--pick", type=int, default=1, help="Rank of the pair to write (1 = best).")
     args = p.parse_args()
@@ -396,42 +321,6 @@ def main():
           f"{chosen['rel_dipole']:.3f}")
     print(f"  E_SWAP = {settings['E_SWAP']:.6g} V/cm (total field at the atom)")
     print(f"  g_AC/2pi = {settings['G_AC_MHZ']:.4g} MHz with E_zpf = {settings['E_ZPF_V_PER_M']:.4g} V/m")
-    if args.dress != "none":
-        needed, options, usable = design_dressing(finder, chosen, base, detuning, args.dress_field,
-                                                  args.dress_detuning, args.dress)
-        print(f"\nMicrowave dressing at {args.dress_field:g} V/cm: transition must move {needed:+.2f} MHz")
-        print(f"{'target':<7}{'auxiliary':<11}{'split':>9}{'f_mw':>9}{'Omega/2pi':>10}{'d':>7}"
-              f"{'E_mw V/m':>9}{'admix':>7}{'tau us':>8}  issues")
-        for o in sorted(options, key=lambda o: o["field_V_per_m"]):
-            issues = "; ".join(o["clashes"][:2]) or ("near cavity" if o["cavity_gap"] <= 500 else "")
-            tau = f"{o['tau']:.0f}" if o["tau"] else "-"
-            print(f"{o['target']:<7}{label(*o['aux']):<11}{o['split']:>9.1f}{o['frequency']:>9.1f}"
-                  f"{o['rabi']:>10.1f}{o['d']:>7.0f}{o['field_V_per_m']:>9.2f}{o['admixture']:>7.3f}"
-                  f"{tau:>8}  {issues}")
-        if not usable:
-            raise SystemExit("No dressing level free of clashes; change --dress-detuning.")
-        best = usable[0]
-        dressed = dict(settings)
-        dressed.update({
-            "DRESS_ENABLED": 1, "DRESS_UPPER": int(best["target"] == "r1"),
-            "DRESS_RABI_MHZ": round(best["rabi"], 4), "DRESS_FREQ_MHZ": round(best["frequency"], 4),
-            "DRESS_SPLIT_MHZ": round(best["split"], 4), "K_DRESS": best["k_aux"],
-            "TAU_DRESS": round(best["tau"], 3),
-            "E_SWAP": args.dress_field,
-        })
-        if args.keep_coupling:
-            # The dressed level keeps only sqrt(1 - admixture) of its cavity dipole.
-            dressed["E_ZPF_V_PER_M"] = settings["E_ZPF_V_PER_M"] / math.sqrt(1 - best["admixture"])
-        dressed = validate(dressed)
-        out = output.with_name(output.stem + f"_dressed_{best['target']}_{label(*best['aux']).replace('/', '')}.json")
-        out.write_text(json.dumps(dressed, indent=2) + "\n", encoding="utf-8")
-        d = derived(dressed)
-        print(f"\nSelected dressing: {best['target']} with {label(*best['aux'])}, f_mw = {best['frequency']:.2f} MHz, "
-              f"Omega/2pi = {best['rabi']:.1f} MHz (microwave field {best['field_V_per_m']:.2f} V/m, pi)")
-        print(f"  swap detuning {d['atom_swap_detuning_MHz']:+.3f} MHz; field slope "
-              f"{d['atom_field_slope_MHz_per_V_per_cm']/1000:.4g} MHz per mV/cm; curvature "
-              f"{d['atom_field_curvature_MHz_per_V2_per_cm2']/2:.4g} MHz/(V/cm)^2")
-        print(f"Dressed settings: {out}")
     print(f"Candidates: {table}\nSettings:   {output}")
     print(f"Run: python backend.py --config {output}")
 

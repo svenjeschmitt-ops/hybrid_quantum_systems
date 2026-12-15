@@ -127,9 +127,12 @@ def tuning_context(config, mode):
     inactive = []
     import json
     if config['DIRECT_COUPLING']:
-        inactive += ['BETA', 'V_ZPF_UV', 'D_01_EA0', 'E_ZPF_V_PER_M', 'DIPOLE_ALIGNMENT']
+        inactive += ['BETA', 'V_ZPF_UV', 'E_ZPF_V_PER_M', 'DIPOLE_ALIGNMENT']
+        if not config['DRESS_ENABLED']:
+            inactive.append('D_01_EA0')
     else:
         inactive += ['G_TC_MHZ', 'G_AC_MHZ']
+    inactive.append('DRESS_RABI_MHZ')  # Calculated from DRESS_FIELD_V_PER_M.
     for constant, parked in (('CONSTANT_FLUX', 'PHI_PARK'), ('CONSTANT_FIELD', 'E_PARK')):
         if config[constant]:
             inactive.append(parked)

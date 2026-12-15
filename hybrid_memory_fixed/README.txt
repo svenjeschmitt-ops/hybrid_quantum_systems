@@ -1,18 +1,19 @@
 Simulation basis
 ================
-Standard logical transfers use two transmon levels (g and e), two cavity
-Fock states (|0> and |1>), and six atomic states (h0, h1, r0, r1, loss,
-and one unwanted Rydberg state). The joint Hilbert space has dimension 24.
-Microwave dressing (DRESS_ENABLED) adds a seventh atomic state, the auxiliary
-Rydberg level coupled to r0 or r1 by a continuous microwave; the dimension
-is then 28. Every Rydberg level (r0, r1, unwanted, auxiliary) decays to loss
-with its lifetime; r1 does not relax into r0.
-The SWAP and optical mapping terms conserve logical excitation number,
-and relaxation only removes excitations. Logical inputs stay in the zero-
-and one-excitation sectors.
+The full basis uses transmon g, e and f, cavity Fock states |0>, |1> and
+|2>, and six atomic states (h0, h1, r0, r1, loss and one unwanted Rydberg
+state). The joint Hilbert space has dimension 54. In Numerics, Reduced
+Hilbert basis (REDUCED_BASIS=1 in JSON) keeps g/e, cavity |0>/|1>, and all
+six atomic states for a dimension of 24. Transfer plots show the basis.
+The v20 preset enables the reduced basis.
+Microwave dressing (DRESS_ENABLED) couples r0 and r1 directly with a continuous
+microwave and adds no atomic state. Every Rydberg level (r0, r1, unwanted)
+decays to loss with its lifetime; r1 does not relax into r0.
+With both microwave drives off, the SWAP and optical mapping terms keep
+logical inputs in the zero- and one-excitation sectors. With dressing on,
+check reduced-basis fidelity against the full basis.
 
-A nonzero e-f preparation drive restores transmon f and cavity |2>, and
-the plots and reports include their populations. The e-f frequency is
+A nonzero e-f preparation drive requires the full basis. The e-f frequency is
 approximately the flux-dependent g-e frequency minus EC (E_C/h in MHz).
 The oscillator ladder gives the f-to-e matrix element a factor of sqrt(2)
 in cavity exchange and relaxation. Cavity frequency (FC) sets each adjacent
@@ -28,7 +29,7 @@ to 180 degrees and run Transmon to atom. The transfer plots and reports show
 the f population as leakage from the logical g/e subspace.
 
 OMEGA_EF defaults to zero. Saved NC and NT values of 2 or 3 load without
-changing basis selection. The e-f preparation drive controls the basis size.
+changing basis selection.
 Saved F_R12_ZERO, K_R2, REL_R12_DIPOLE, and TAU_R2 entries are ignored.
 
 Previous workflow notes and original six-state calibration follow.
@@ -46,6 +47,9 @@ Both controls reach their interaction value at the midpoint and return to park
 with zero endpoint slopes. Readout uses the same shapes; timing is controlled
 by the relative pulse delay below.
 Optical pulses retain their existing sin-squared envelopes.
+Readout h1 ↔ r1 laser phase (READ_OPTICAL_PHASE_1_DEG) sets the relative
+phase of the second optical arm when preparing sequential readout. The
+v20 preset calibrates it for zero delay between operations.
 These finite pulses have a nonzero spectral width, not exactly one frequency.
 Stage durations are T_TC = TC_PULSE_SCALE*(pi/(2*g_TC) + 2*RAMP) and
 T_AC = AC_PULSE_SCALE*(pi/(2*g_AC) + 2*RAMP). The multipliers independently

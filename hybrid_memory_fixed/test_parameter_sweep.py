@@ -88,7 +88,8 @@ class SweepGridTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             rows=[]
             for index, value in enumerate((.27, .26)):
-                payload = {'metadata': {'stages_us': {'swap': [0, 1]},
+                payload = {'settings': {'REDUCED_BASIS': 1},
+                           'metadata': {'stages_us': {'swap': [0, 1]},
                            'input_theta_degrees': 90, 'input_phi_degrees': 60, 'storage_duration_us': 5},
                            'traces': {'controls': controls, 'selected_input_dynamics': {
                                'time_us': [0, 1], 'series': {name: [0, value] for name in names}}},
@@ -106,8 +107,9 @@ class SweepGridTests(unittest.TestCase):
             self.assertEqual(viewer.index, 0)
             viewer.slider.set_val(1)
             self.assertEqual(viewer.index, 1)
-            self.assertEqual(viewer.voltage_axis.yaxis.get_label_position(), 'right')
+            self.assertEqual(viewer.field_axis.yaxis.get_label_position(), 'right')
             self.assertIn('0.26', viewer.heading.get_text())
+            self.assertIn('Reduced Hilbert basis: 2 × 2 × 6 (24 states)', viewer.heading.get_text())
             np.testing.assert_allclose(viewer.control_axis.lines[0].get_ydata(), [0, .26])
             np.testing.assert_allclose(viewer.population_axis.lines[0].get_ydata(), [0, .26])
             self.assertEqual(viewer.summary_axis.tables[0][1, 1].get_text().get_text(), '0.26')

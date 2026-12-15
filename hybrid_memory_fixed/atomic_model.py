@@ -1,26 +1,17 @@
 """Quadratic atomic Stark energies, constant cavity couplings and microwave dressing.
 
 Optional microwave dressing: a continuous microwave field (frequency
-DRESS_FREQ_MHZ, Rabi frequency DRESS_RABI_MHZ = Omega/2pi) couples the dressed
-Rydberg level (r0, or r1 with DRESS_UPPER) to an auxiliary Rydberg level
-"dress", DRESS_SPLIT_MHZ above it at zero field. In the microwave rotating
-frame the auxiliary level sits at the dressing detuning
-
-    Delta(E) = DRESS_SPLIT_MHZ - sign(DRESS_SPLIT_MHZ)*DRESS_FREQ_MHZ
-               + (K_DRESS - K_target)*E^2
-
-relative to the target, and the coupling (Omega/2)(|dress><target| + h.c.) is
-time independent. energy() stays the bare diagonal energy used in the
-Hamiltonian; dressed_energy() and transition() include the exact two-level
-dressing shift (Delta - sign(Delta)*sqrt(Delta^2 + Omega^2))/2.
-
-With DRESS_DIRECT the microwave instead drives the memory transition
-r0 <-> r1 itself, with detuning Delta(E) = f_A(E) - DRESS_FREQ_MHZ and no
-auxiliary level. r0 and r1 then mix into dressed states; the r1-like state
+DRESS_FREQ_MHZ, Rabi frequency DRESS_RABI_MHZ = Omega/2pi) drives the memory
+transition r0 <-> r1, with detuning Delta(E) = f_A(E) - DRESS_FREQ_MHZ.
+Optional DRESS_EXTRA_R0/R1 coefficients add diagonal shifts
+c_i*(Omega/2pi)^2 before this mixing, so f_A includes their difference.
+The two states then mix into dressed states; the r1-like state
 moves by +s and the r0-like state by -s, with
 s = sign(Delta)*(sqrt(Delta^2 + Omega^2) - |Delta|)/2, so the dressed
 (Autler-Townes) transition is f_A + 2s. Near Delta = 0 the two dressed
 transitions sit at f_mw -+ Omega and the cavity resonance becomes ambiguous.
+energy() stays the bare diagonal energy used in the Hamiltonian;
+dressed_energy() and transition() include the shift s.
 """
 import math
 import numpy as np
@@ -32,25 +23,18 @@ def dressing_enabled(config):
     return bool(config.get('DRESS_ENABLED', 0))
 
 
-def direct_dressing_enabled(config):
-    """Microwave drives r0 <-> r1 directly (no auxiliary level)."""
-    return dressing_enabled(config) and bool(config.get('DRESS_DIRECT', 0))
-
-
-def dressing_target(config):
-    return 'r1' if config.get('DRESS_UPPER', 0) else 'r0'
-
-
 def atomic_levels(config):
     levels = {'r0': (0, 0., config['K_R0']),
               'r1': (1, config['F_A_ZERO'], config['K_R1']),
               'wrong': (0, config['F_WRONG_SPLIT'], config['K_WRONG'])}
-    if dressing_enabled(config) and not direct_dressing_enabled(config):
-        branch, offset, _ = levels[dressing_target(config)]
-        split = config['DRESS_SPLIT_MHZ']
-        # One microwave photon absorbed (auxiliary above) or emitted (below).
-        levels['dress'] = (branch, offset + split - math.copysign(config['DRESS_FREQ_MHZ'], split),
-                           config['K_DRESS'])
+    if dressing_enabled(config):
+        # Effective diagonal corrections from levels outside the driven pair.
+        # The explicit r0-r1 drive is still applied once by the Hamiltonian.
+        # Coefficients are local to the calibrated carrier and atomic pair.
+        for name in ('r0', 'r1'):
+            branch, offset, stark = levels[name]
+            extra = config.get('DRESS_EXTRA_' + name.upper(), 0.) * config['DRESS_RABI_MHZ']**2
+            levels[name] = branch, offset + extra, stark
     return levels
 
 
@@ -59,10 +43,7 @@ class AtomicModel:
         self.config = config
         self.levels = atomic_levels(config)
         self.links = {'r1<-r0': 1.}
-        self.dressed = 'dress' in self.levels
-        self.direct = direct_dressing_enabled(config)
-        self.microwave = self.dressed or self.direct
-        self.target = dressing_target(config) if self.dressed else None
+        self.microwave = dressing_enabled(config)
 
     def energy(self, name, field, derivative=False):
         field = np.asarray(field)
@@ -73,27 +54,22 @@ class AtomicModel:
         return self.energy('r1', field)-self.energy('r0', field)
 
     def dressing_detuning(self, field):
-        """Microwave-frame detuning (MHz): auxiliary minus target energy, or
-        with DRESS_DIRECT the bare r0 -> r1 transition minus f_mw."""
-        if self.direct:
-            return self.bare_transition(field)-self.config['DRESS_FREQ_MHZ']
-        return self.energy('dress', field)-self.energy(self.target, field)
+        """Bare r0 -> r1 transition minus the microwave frequency (MHz)."""
+        return self.bare_transition(field)-self.config['DRESS_FREQ_MHZ']
 
     def dressing_shift(self, field):
-        """Exact light shift (MHz) of the target-like dressed state, or with
-        DRESS_DIRECT of the r1-like state (r0-like moves the opposite way)."""
+        """Exact light shift (MHz) of the r1-like dressed state (the r0-like
+        state moves the opposite way)."""
         field = np.asarray(field, dtype=float)
         if not self.microwave:
             return np.zeros_like(field)
         delta = self.dressing_detuning(field)
         rabi = self.config['DRESS_RABI_MHZ']
         sign = np.where(delta >= 0, 1.0, -1.0)
-        shift = (delta - sign*np.sqrt(delta**2 + rabi**2))/2
-        return -shift if self.direct else shift
+        return (sign*np.sqrt(delta**2 + rabi**2) - delta)/2
 
     def dressing_admixture(self, field):
-        """Population of the other bare level in the target-like dressed state
-        (auxiliary level, or with DRESS_DIRECT the r0/r1 mixing)."""
+        """Population of the other bare level in each dressed state."""
         field = np.asarray(field, dtype=float)
         if not self.microwave or self.config['DRESS_RABI_MHZ'] == 0:
             return np.zeros_like(field)
@@ -102,10 +78,8 @@ class AtomicModel:
 
     def dressed_energy(self, name, field):
         value = self.energy(name, field)
-        if self.direct:
-            sign = {'r1': 1, 'r0': -1}.get(name, 0)
-            return value + sign*self.dressing_shift(field) if sign else value
-        return value + self.dressing_shift(field) if name == self.target else value
+        sign = {'r1': 1, 'r0': -1}.get(name, 0)
+        return value + sign*self.dressing_shift(field) if sign else value
 
     def transition(self, field):
         return self.dressed_energy('r1', field)-self.dressed_energy('r0', field)
@@ -151,7 +125,7 @@ class AtomicModel:
                 else:
                     b = m
             root = (a+b)/2
-            # Direct dressing jumps by 2*Omega where Delta changes sign; that
+            # The dressed transition jumps by 2*Omega where Delta changes sign; that
             # discontinuity is a sign change but not a resonance.
             if abs(float(self.transition(root))-fc) < 1e-6*max(1., abs(fc)):
                 roots.append(root)

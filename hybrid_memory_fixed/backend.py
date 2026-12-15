@@ -66,9 +66,11 @@ if _config_args.config:
     except (OSError, ValueError) as exc:
         _config_parser.error(f"Cannot load config {_config_args.config!r}: {exc}")
 
+from control_plot import plot_atom_control
 from hybrid_settings import validate, coupling_strengths, derived, calculated_transmon_frequency, calculated_swap_field, transmon_operating_point, effective_controls, pulse_intervals, resonant_flux, constant_field_intervals, immediate_constant_field_read
-from hybrid_settings import fixed_constant_flux_intervals, fixed_control_write_wait, immediate_constant_flux_read, write_mapping_arms
+from hybrid_settings import fixed_constant_flux_intervals, fixed_control_write_wait, immediate_constant_flux_read, write_mapping_arms, hilbert_basis_label
 _SETTINGS = validate(_SETTINGS)
+HILBERT_BASIS_LABEL = hilbert_basis_label(_SETTINGS)
 _CONTROL_SETTINGS = effective_controls(_SETTINGS)
 _PULSE_SHAPES = parse_shapes(_SETTINGS["PULSE_SHAPES"])
 _COUPLINGS = coupling_strengths(_SETTINGS)
@@ -199,21 +201,15 @@ def applied_field(t):
 def electric_field(t):
     return applied_field(t) + TOLERANCE_OFFSETS["EFIELD"]
 
-# The cavity always keeps Fock states |0>, |1>, and |2>, and the transmon
-# always keeps g, e and f, so leakage out of the qubit subspace (for example
-# from the dressing drive adding excitations) stays visible.
-NC = 3
-NT = 3
-# Microwave dressing adds the auxiliary Rydberg level as a seventh atom state.
-DRESSED = _ATOMIC_MODEL.dressed
-NA = 7 if DRESSED else 6
+# The full basis resolves higher cavity and transmon excitations from dressing.
+# The reduced basis projects out both higher levels while keeping atomic loss.
+NT = NC = 2 if _SETTINGS["REDUCED_BASIS"] else 3
+NA = 6
 g, e = (qt.basis(NT, j) for j in (0, 1))
-f = qt.basis(NT, 2)
+f = qt.basis(NT, 2) if NT > 2 else None
 h0, h1, r0, r1, lost, wrong = [qt.basis(NA, j) for j in range(6)]
 ATOM_STATES = dict(zip(("h0", "h1", "r0", "r1", "lost", "wrong"),
                        (h0, h1, r0, r1, lost, wrong)))
-if DRESSED:
-    dress = ATOM_STATES["dress"] = qt.basis(NA, 6)
 IT, IC, IA = qt.qeye(NT), qt.qeye(NC), qt.qeye(NA)
 
 def A(target, source):
@@ -222,7 +218,7 @@ def A(target, source):
 # Oscillator matrix elements give sqrt(2) for f -> e.
 sm = qt.tensor(qt.destroy(NT), IC, IA)
 Nt = qt.tensor(qt.num(NT), IC, IA)
-Ptransmon_leakage = qt.tensor(f.proj(), IC, IA)
+Ptransmon_leakage = qt.tensor(f.proj() if f is not None else 0 * IT, IC, IA)
 H_anharm = -TWOPI * EC * Ptransmon_leakage
 a = qt.tensor(IT, qt.destroy(NC), IA)
 Pe = qt.tensor(e.proj(), IC, IA)
@@ -235,16 +231,10 @@ if NC > 2:
 Ph0, Ph1, Pr0, Pr1, Plost = [A(s, s) for s in (h0, h1, r0, r1, lost)]
 Pwrong_base = A(wrong, wrong)
 Pwrong = Pwrong_base
-Pdress = A(dress, dress) if DRESSED else 0 * Pr0
-# Continuous microwave dressing in its rotating frame: a static coupling
-# (Omega/2)(|dress><target| + h.c.), with Omega = 2pi * DRESS_RABI_MHZ.
-H_dress = (np.pi * _SETTINGS["DRESS_RABI_MHZ"]
-           * (A(dress, ATOM_STATES[_ATOMIC_MODEL.target])
-              + A(ATOM_STATES[_ATOMIC_MODEL.target], dress))) if DRESSED else None
-# Direct dressing drives r0 <-> r1 itself. r1 sits in the cavity frame
+# Continuous microwave dressing drives r0 <-> r1. r1 sits in the cavity frame
 # (FC removed), so the microwave keeps the phase exp(-i 2pi (f_mw - FC) t),
 # with t measured from the start of each simulated stage.
-DIRECT_DRESSED = _ATOMIC_MODEL.direct
+DRESSED = _ATOMIC_MODEL.microwave
 _DIRECT_MW_DETUNING = TWOPI * (_SETTINGS["DRESS_FREQ_MHZ"] - FC)
 Zt = 2 * Nt - qt.tensor(IT, IC, IA)
 Zr = Pr1 - Pr0
@@ -275,7 +265,7 @@ def transmon_drive_terms():
 def atomic_energy_MHz(name, field, offsets=True, dressed=False):
     """Atomic energy in the fixed cavity frame, with optional static error.
 
-    dressed=True adds the microwave light shift of the dressed target level
+    dressed=True adds the microwave light shift of r0 and r1
     (for carriers and detuning estimates); Hamiltonian terms use bare energies.
     """
     branch = _ATOMIC_MODEL.levels[name][0]
@@ -305,33 +295,28 @@ def read_microwave_offset():
 
 
 def dressing_terms(field_function, time_offset=0.0):
-    """Microwave dressing terms: auxiliary-level energy and static coupling,
-    or with DRESS_DIRECT the oscillating r0 <-> r1 drive. time_offset is the
-    write-clock time at this stage's t = 0 (only the direct drive depends on it)."""
-    if DIRECT_DRESSED:
-        def drive(t, offset=float(time_offset)):
-            return direct_dressing_coefficient(t, offset)
-        def drive_conj(t, offset=float(time_offset)):
-            return direct_dressing_conj(t, offset)
-        return [[A(r1, r0), drive], [A(r0, r1), drive_conj]]
+    """Oscillating r0 <-> r1 microwave drive, empty without dressing.
+    time_offset is the write-clock time at this stage's t = 0."""
     if not DRESSED:
         return []
-    def delta_dress(t):
-        return TWOPI * atomic_energy_MHz("dress", field_function(t))
-    return [[Pdress, delta_dress], H_dress]
+    def drive(t, offset=float(time_offset)):
+        return direct_dressing_coefficient(t, offset)
+    def drive_conj(t, offset=float(time_offset)):
+        return direct_dressing_conj(t, offset)
+    return [[A(r1, r0), drive], [A(r0, r1), drive_conj]]
 
 
 def multilevel_metrics(states):
     """Unconditional populations of resolved levels and leakage subspaces."""
     if isinstance(states, qt.Qobj):
         states = [states]
-    ops = {"transmon_leakage": Ptransmon_leakage,
-           "atom_unwanted_population": Pwrong,
+    ops = {"atom_unwanted_population": Pwrong,
            "atom_neighbor_wrong": Pwrong_base,
-           **({"atom_dressing_level": Pdress} if DRESSED else {}),
            **{f"transmon_level_{j}": qt.tensor(qt.basis(NT, j).proj(), IC, IA)
               for j in range(NT)},
            **_CAVITY_POPULATIONS}
+    if NT > 2:
+        ops["transmon_leakage"] = Ptransmon_leakage
     return {name: np.real(qt.expect(op, states)) for name, op in ops.items()}
 
 
@@ -343,11 +328,9 @@ def cavity_one_population(states):
 
 def _dressing_eigenvectors(field):
     """Eigenvectors of [[0, Omega/2], [Omega/2, Delta(E)]] (MHz) and the index
-    of the column that follows the second basis state (r1, or the auxiliary level)."""
+    of the r1-like column."""
     rabi = _SETTINGS["DRESS_RABI_MHZ"]
-    delta = float(_ATOMIC_MODEL.dressing_detuning(field))
-    if DIRECT_DRESSED:
-        delta += TOLERANCE_OFFSETS["FA"]
+    delta = float(_ATOMIC_MODEL.dressing_detuning(field)) + TOLERANCE_OFFSETS["FA"]
     _, vectors = np.linalg.eigh([[0., rabi/2], [rabi/2, delta]])
     return vectors, int(np.argmax(abs(vectors[1])))
 
@@ -355,28 +338,21 @@ def _dressing_eigenvectors(field):
 def dressed_rydberg_kets(field, time=0.0):
     """Atomic kets (r0-like, r1-like) at the given field and write-clock time.
 
-    Direct dressing: v0|r0> + v1 exp(-i 2pi (f_mw - FC) t)|r1> in the cavity frame.
-    Auxiliary dressing: the dressed target is v_t|t> + v_d|d> (static); the
-    other Rydberg level is bare. Without dressing: bare r0 and r1.
+    Dressed: v0|r0> + v1 exp(-i 2pi (f_mw - FC) t)|r1> in the cavity frame.
+    Without dressing: bare r0 and r1.
     """
-    if DIRECT_DRESSED:
+    if DRESSED:
         vectors, upper = _dressing_eigenvectors(field)
         phase = np.exp(-1j * _DIRECT_MW_DETUNING * time)
         kets = [vectors[0, column]*r0 + vectors[1, column]*phase*r1 for column in (1-upper, upper)]
         return tuple(kets)
-    if DRESSED:
-        vectors, auxiliary = _dressing_eigenvectors(field)
-        column = 1 - auxiliary  # the target-like state
-        target = ATOM_STATES[_ATOMIC_MODEL.target]
-        dressed = vectors[0, column]*target + vectors[1, column]*dress
-        return (dressed, r1) if _ATOMIC_MODEL.target == "r0" else (r0, dressed)
     return r0, r1
 
 
 def direct_dressed_populations(times, states, field_function, time_offset=0.0):
-    """Populations of the r0-like and r1-like microwave-dressed states (direct
-    dressing only); time_offset is the write-clock time at this stage's t = 0."""
-    if not DIRECT_DRESSED:
+    """Populations of the r0-like and r1-like microwave-dressed states
+    (empty without dressing); time_offset is the write-clock time at this stage's t = 0."""
+    if not DRESSED:
         return {}
     result = {"atom_dressed_r0": [], "atom_dressed_r1": []}
     for t, state in zip(times, states):
@@ -389,7 +365,7 @@ def direct_dressed_populations(times, states, field_function, time_offset=0.0):
 def plot_resolved_populations(axis, times, states, selection=None, field=None, time_offset=0.0):
     """Append individual levels; the first eight curves retain their tolerance bands.
 
-    With direct r0 <-> r1 dressing and a field function, also plot the
+    With microwave dressing and a field function, also plot the
     dressed-state populations.
     """
     times = np.asarray(times)
@@ -490,8 +466,8 @@ def atomic_field_derivative(t, field):
     return operator
 
 
-def optical_protocol(pulses, nominal_field=E_PARK):
-    return build_optics(_DISSIPATION_MODEL, pulses, nominal_field)
+def optical_protocol(pulses, nominal_field=E_PARK, *, phase=0.0):
+    return build_optics(_DISSIPATION_MODEL, pulses, nominal_field, phase=phase)
 
 
 # Avoid relying on sys.modules for backends loaded via importlib in callers.
@@ -1121,23 +1097,23 @@ def main(check=False, save=False):
         x = np.union1d(x, np.linspace(*PREP, 65))
     flux_line, = control_axis.plot(x, [flux(t) for t in x],
                                    color="tab:blue", label="Flux (left axis)")
-    field_line, = field_axis.plot(x, [applied_field(t) for t in x],
-                                     color="tab:orange", linestyle="--",
-                                     label="Field (right axis)")
+    fields = np.asarray([applied_field(t) for t in x])
+    field_line, control_title = plot_atom_control(field_axis, x, fields, _SETTINGS)
     control_axis.set_ylabel("Flux / flux quantum", color="tab:blue")
-    field_axis.set_ylabel("Electric field (V/cm)", color="tab:orange")
+    field_axis.yaxis.label.set_color("tab:orange")
     control_axis.tick_params(axis="y", colors="tab:blue")
     field_axis.tick_params(axis="y", colors="tab:orange")
     control_axis.spines["left"].set_color("tab:blue")
     field_axis.spines["right"].set_color("tab:orange")
-    control_axis.set_title("Flux and electric-field control")
+    control_axis.set_title(control_title)
     field_axis.legend(handles=[flux_line, field_line], loc="upper center",
                         bbox_to_anchor=(0.5, 0.88), ncol=2, fontsize=8,
                         framealpha=1)
     detuning_axis.plot(x, [delta_t(t) / TWOPI for t in x],
                        color="tab:blue", label="Transmon")
+    atom_detuning = atom_detuning_MHz(fields, offsets=False)
     detuning_axis.plot(
-        x, [(delta_r1(t) - delta_r0(t)) / TWOPI for t in x],
+        x, atom_detuning,
         color="tab:orange", linestyle="--", label="Atom"
     )
     detuning_axis.axhline(0, color="gray", linewidth=.7, alpha=.5)
@@ -1274,7 +1250,8 @@ def main(check=False, save=False):
         title_detail.append("red: idealized atom coupling switch")
     fig.suptitle("Transmon to atom" + (" — sampled timing search" if timing_search else "")
                  + ("\n" + "; ".join(title_detail) if title_detail else "")
-                 + (" — shaded sampled tolerance ranges" if bands else ""))
+                 + (" — shaded sampled tolerance ranges" if bands else "")
+                 + "\n" + HILBERT_BASIS_LABEL)
     fig.canvas.manager.set_window_title("Transmon to atom")
     names = ("transmon_e", "cavity_mean_photons", "atom_h0", "atom_h1",
              "atom_r0", "atom_r1", "atom_loss", "atom_wrong_rydberg")
@@ -1307,7 +1284,7 @@ def main(check=False, save=False):
                     transmon_ef_rabi_MHz=transmon_drive_envelope(x),
                     atom_coupling_enabled=[float(_WRITE_GATE_TIME is None or t >= _WRITE_GATE_TIME) for t in x],
                     transmon_detuning_MHz=[delta_t(t)/TWOPI for t in x],
-                    atom_detuning_MHz=[(delta_r1(t)-delta_r0(t))/TWOPI for t in x])},
+                    atom_detuning_MHz=atom_detuning)},
         basis={"input_labels": labels, "joint_output_labels": ["g,0,h0", "g,0,h1", "wrong_rydberg", "remaining_other"],
                "probabilities": probabilities, "joint_fidelities": input_fidelities})
     output = Path(__file__).with_name("hybrid_controls.png")
@@ -1473,7 +1450,11 @@ def retrieval_model(source="hyperfine", cleanup_start=None, tc_start=None):
         [n, cavity_error],
         [Nt, dt_read], [Pr0, d0_read], [Pr1, d1_read], [Pwrong_base, dw_read],
         *dressing_terms(field_read, read_microwave_offset()),
-    ]) + optical_protocol([(0, cleanup)] + ([(0, unmap0), (1, unmap1)] if unmap else []))[0]
+    ])
+    h_read += optical_protocol([(0, cleanup)] + ([(0, unmap0)] if unmap else []))[0]
+    if unmap:
+        read_phase_1 = np.deg2rad(_SETTINGS["READ_OPTICAL_PHASE_1_DEG"])
+        h_read += optical_protocol([(1, unmap1)], phase=read_phase_1)[0]
     stages = []
     if unmap:
         stages.append(("Memory to Rydberg", unmap))
@@ -1593,7 +1574,7 @@ def retrieval_initial(alpha, beta, source="hyperfine"):
     states at the storage field and the storage start (write clock MAP[1])."""
     if source == "hyperfine":
         pair = (h0, h1)
-    elif DRESSED or DIRECT_DRESSED:
+    elif DRESSED:
         pair = dressed_rydberg_kets(electric_field(MAP[1]), MAP[1])
     else:
         pair = (r0, r1)
@@ -1603,10 +1584,10 @@ def retrieval_initial(alpha, beta, source="hyperfine"):
 
 def storage_solver(noisy=True):
     """Storage after mapping. All drives vanish after MAP, so the Hamiltonian is
-    constant, except that direct microwave dressing keeps oscillating at
+    constant, except that microwave dressing keeps oscillating at
     f_mw - FC: then propagate it exactly over whole periods."""
     collapse = parked_c_ops() if noisy else []
-    if DIRECT_DRESSED and _DIRECT_MW_DETUNING != 0:
+    if DRESSED and _DIRECT_MW_DETUNING != 0:
         amplitude = np.pi * _SETTINGS["DRESS_RABI_MHZ"]
         drive = A(r1, r0)
         frozen = direct_dressing_coefficient(MAP[1]) * drive
@@ -1640,7 +1621,7 @@ def hold_memory(initial, noisy=True):
     """Evolve the complete joint state at park for STORAGE, without resetting it."""
     if STORAGE == 0:
         return initial
-    if not noisy and DIRECT_DRESSED and _DIRECT_MW_DETUNING != 0:
+    if not noisy and DRESSED and _DIRECT_MW_DETUNING != 0:
         rho = initial.proj() if initial.isket else initial
         return _noiseless_periodic_storage().run(rho, [STORAGE]).states[-1]
     if not noisy:
@@ -1871,7 +1852,7 @@ def storage_fidelity_data():
         print(f"Storage fidelity: {'noisy' if noisy else 'ideal'} six-state sweep…",
               flush=True)
         # All drives vanish after MAP; the remaining Hamiltonian is constant
-        # (periodic with direct dressing). See storage_solver.
+        # (periodic with microwave dressing). See storage_solver.
         solver = storage_solver(noisy)
         values, atomic_values = [], []
         for index, target in enumerate(inputs, start=1):
@@ -2073,20 +2054,18 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
     performance_axis = fig.add_subplot(grid[summary_row, 0])
     flux_line, = flux_axis.plot(ts, [flux_read(t) for t in ts],
                                color="tab:blue", label="Flux (left axis)", zorder=3)
-    field_line, = field_axis.plot(ts, [applied_field_read(t) for t in ts],
-                                     color="tab:orange", linestyle="--",
-                                     label="Field (right axis)", zorder=2)
+    fields = np.asarray([applied_field_read(t) for t in ts])
+    field_line, control_title = plot_atom_control(field_axis, ts, fields, _SETTINGS)
     flux_axis.set_ylabel("Flux / flux quantum", color="tab:blue")
-    field_axis.set_ylabel("Electric field (V/cm)", color="tab:orange")
+    field_axis.yaxis.label.set_color("tab:orange")
     flux_axis.tick_params(axis="y", colors="tab:blue")
     field_axis.tick_params(axis="y", colors="tab:orange")
     flux_axis.spines["left"].set_color("tab:blue")
     field_axis.spines["right"].set_color("tab:orange")
-    flux_axis.set_title("Flux and electric-field control")
+    flux_axis.set_title(control_title)
     field_axis.legend(handles=[flux_line, field_line], loc="upper center",
                         bbox_to_anchor=(0.5, 0.88), ncol=2, fontsize=8,
                         framealpha=1)
-    fields = np.asarray([applied_field_read(t) for t in ts])
     transmon_detuning = np.asarray([transmon_frequency(flux_read(t)) - FC for t in ts])
     atom_detuning = atom_detuning_MHz(fields, offsets=False)
     detuning_axis.plot(ts, transmon_detuning, color="tab:blue", label="Transmon")
@@ -2225,7 +2204,8 @@ def retrieval_main(source="hyperfine", roundtrip=False, check=False, save=False)
         subtitle += "; black: selected-input cavity peak"
     if read_gate:
         subtitle += "\nRed: idealized transmon coupling switch"
-    fig.suptitle(title + "\n" + subtitle + (" — shaded sampled tolerance ranges" if bands else ""))
+    fig.suptitle(title + "\n" + subtitle + (" — shaded sampled tolerance ranges" if bands else "")
+                 + "\n" + HILBERT_BASIS_LABEL)
     fig.canvas.manager.set_window_title(title)
     if _ASSISTANT_OUTPUT or not roundtrip:
         names = ("transmon_e", "cavity_mean_photons", "atom_h0", "atom_h1",
@@ -2310,10 +2290,8 @@ def paper_figure(save=False, show=True):
             qt.QobjEvo(coupling_terms(lambda t: field))(0) + H_anharm + TWOPI * dt * Nt
             + TWOPI * atomic_energy_MHz("r0", field, offsets=False) * Pr0
             + TWOPI * atomic_energy_MHz("r1", field, offsets=False) * Pr1
-            + TWOPI * atomic_energy_MHz("wrong", field, offsets=False) * Pwrong_base
-            + sum((TWOPI * atomic_energy_MHz("dress", field, offsets=False) * Pdress + H_dress,)
-                  if DRESSED else (), 0 * Pr0),
-            *(dressing_terms(lambda t: field) if DIRECT_DRESSED else ())])
+            + TWOPI * atomic_energy_MHz("wrong", field, offsets=False) * Pwrong_base,
+            *dressing_terms(lambda t: field)])
         result = stopping.solve(qt.mesolve,
             H, qt.ket2dm(psi), ts, c_ops=protocol_c_ops(
                 lambda t: PHI_PARK, lambda t: field, lambda t: 0., lambda t: 0.), e_ops=[Pr1],
@@ -2456,7 +2434,7 @@ def paper_figure(save=False, show=True):
             else:
                 ax.text(-.10,1.04,letter,transform=ax.transAxes,
                         fontsize=15,fontweight="bold")
-        fig.suptitle("Hybrid transmon-cavity-atom quantum memory",
+        fig.suptitle("Hybrid transmon-cavity-atom quantum memory\n" + HILBERT_BASIS_LABEL,
                      fontsize=17)
         fig.supxlabel(
             "Illustrative parameters; fixed cavity and flux-tunable transmon. "
@@ -2581,7 +2559,8 @@ def write_paper_figure(save=False, show=True):
         ax0.text(-.11, 1.04, "a", transform=ax0.transAxes, fontsize=15, fontweight="bold")
         ax1.text(-.11, 1.04, "c", transform=ax1.transAxes, fontsize=15, fontweight="bold")
         ax2.text2D(-.05, 1.04, "d", transform=ax2.transAxes, fontsize=15, fontweight="bold")
-        fig.suptitle("Quantum-state transfer: transmon to atomic memory", fontsize=16)
+        fig.suptitle("Quantum-state transfer: transmon to atomic memory\n" + HILBERT_BASIS_LABEL,
+                     fontsize=16)
         fig.supxlabel("Illustrative cavity-transfer model; parameters and timing are unoptimized. "
                       "Basis populations do not characterize phase fidelity.", fontsize=9)
 
@@ -2649,6 +2628,7 @@ def bloch_sphere_figure(source="hyperfine", save=False):
     x, y, z = np.sin(theta)*np.cos(phi), np.sin(theta)*np.sin(phi), np.cos(theta)
 
     fig = plt.figure(figsize=(11, 5.4))
+    fig.suptitle(HILBERT_BASIS_LABEL)
     fig.canvas.manager.set_window_title("Bloch-sphere transfer fidelity")
     titles = {"write": "Transmon → atom\n(write, before storage)",
               "read": f"Atom ({source}) → transmon\n(read, after {STORAGE:g} µs storage)"}
@@ -2717,7 +2697,7 @@ def entanglement_figure(source="hyperfine", save=False):
     rows = fig.subfigures(2, 1, hspace=.04)
     for row, (mode, metrics) in zip(rows, results.items()):
         rho = metrics["state"]
-        row.suptitle(f"{titles[mode]}\nBell fidelity {metrics['bell_fidelity']:.2%}   ·   "
+        row.suptitle(f"{titles[mode]}\n{HILBERT_BASIS_LABEL}\nBell fidelity {metrics['bell_fidelity']:.2%}   ·   "
                      f"concurrence {metrics['concurrence_unconditional']:.3f}   ·   "
                      f"coherence phase {metrics['coherence_phase_deg']:+.1f}°\n"
                      f"in logical subspace {metrics['logical_probability']:.2%} "

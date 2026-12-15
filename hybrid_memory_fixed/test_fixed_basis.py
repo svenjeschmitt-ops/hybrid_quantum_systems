@@ -17,6 +17,27 @@ import simultaneous_coupling
 
 
 class FixedBasisTests(unittest.TestCase):
+    def test_reduced_basis_keeps_atomic_loss_and_excludes_higher_levels(self):
+        with self.assertRaisesRegex(ValueError, "preparation drive requires the full Hilbert basis"):
+            validate({"REDUCED_BASIS": 1, "OMEGA_EF": 100})
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "reduced.json"
+            config.write_text(json.dumps({"REDUCED_BASIS": 1}), encoding="utf-8")
+            spec = importlib.util.spec_from_file_location("reduced_backend", b.__file__)
+            reduced = importlib.util.module_from_spec(spec)
+            with patch.object(sys, "argv", [b.__file__, "--config", str(config)]):
+                spec.loader.exec_module(reduced)
+
+        self.assertEqual(reduced.Pe.dims[0], [2, 2, 6])
+        self.assertIn("2 × 2 × 6", reduced.HILBERT_BASIS_LABEL)
+        self.assertEqual(reduced.Plost.tr(), 4)
+        _, states = reduced.simulate(0, 1, noisy=True, include_storage=False)
+        self.assertAlmostEqual(states[-1].tr(), 1)
+        metrics = reduced.multilevel_metrics(states)
+        self.assertNotIn("transmon_level_2", metrics)
+        self.assertNotIn("cavity_level_2", metrics)
+
     def test_dimensions_and_controls(self):
         keys = {row[1] for row in FIELDS}
         self.assertNotIn('NC', keys)

@@ -5,12 +5,15 @@ from matplotlib.patches import Patch
 import numpy as np
 
 from control_study import PROTOCOLS
+from hybrid_settings import hilbert_basis_label
 
 
 def plot(report, rows):
     study = report['study']
     if study == 'regime':
-        return regime_plot(report)
+        fig = regime_plot(report)
+        fig.suptitle(hilbert_basis_label(report.get('base_settings', {})))
+        return fig
     cols = 2 if study in ('ratio', 'optimize') else 1
     fig, axes = plt.subplots(1, cols, figsize=(11, 5.2), layout='constrained', squeeze=False)
     if study == 'ratio':
@@ -19,6 +22,7 @@ def plot(report, rows):
         speed_plot(axes[0, 0], rows, report['pareto_indices'])
     else:
         optimization_plot(axes[0], report['results'])
+    fig.suptitle(hilbert_basis_label(report.get('base_settings', {})))
     return fig
 
 

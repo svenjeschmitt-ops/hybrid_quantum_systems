@@ -17,7 +17,8 @@ import simulation_stop as stopping
 
 SWEEP_FIELDS = [row for row in FIELDS
                 if row[0] not in ('Experimental tolerances', 'Simultaneous resonance', 'Numerics')
-                and row[-1] not in ('boolean', 'pulse_shapes')]
+                and row[-1] not in ('boolean', 'pulse_shapes')
+                and row[1] != 'DRESS_RABI_MHZ']  # Calculated from DRESS_FIELD_V_PER_M.
 MAX_POINTS = 501
 
 
@@ -40,9 +41,12 @@ def sweep_configs(config, parameter, start, stop, step):
     if count < 2:
         raise ValueError('The step must produce at least two sweep points.')
     base = validate(config)
+    if parameter == 'DRESS_FIELD_V_PER_M' and not base['DRESS_ENABLED']:
+        raise ValueError('Enable the microwave drive to sweep its field amplitude.')
     if parameter in ('G_TC_MHZ', 'G_AC_MHZ') and not base['DIRECT_COUPLING']:
         raise ValueError('Enable Direct information for coupling before sweeping manual coupling strengths.')
-    if parameter in ('BETA', 'V_ZPF_UV', 'D_01_EA0', 'E_ZPF_V_PER_M', 'DIPOLE_ALIGNMENT') and base['DIRECT_COUPLING']:
+    if (parameter in ('BETA', 'V_ZPF_UV', 'D_01_EA0', 'E_ZPF_V_PER_M', 'DIPOLE_ALIGNMENT')
+            and base['DIRECT_COUPLING'] and not (parameter == 'D_01_EA0' and base['DRESS_ENABLED'])):
         raise ValueError('Turn off Direct information for coupling to sweep physical coupling inputs.')
     points = []
     for index in range(count):

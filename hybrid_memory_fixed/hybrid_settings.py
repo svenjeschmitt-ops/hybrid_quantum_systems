@@ -3,7 +3,7 @@ import json
 import math
 import warnings
 from pathlib import Path
-from atomic_model import AtomicModel
+from atomic_model import AtomicModel, DIPOLE_TO_MHZ
 from optical_model import optical_detuning
 from pulse_shapes import parse_shapes
 
@@ -48,14 +48,12 @@ FIELDS = [
 ("Atom and electrodes","E_PARK","Parked total electric field","V/cm",0.0,"free"),
 ("Atom and electrodes","F_WRONG_SPLIT","Unwanted-level frequency separation","MHz",1320.0,"free"),
 ("Atom and electrodes","REL_WRONG_DIPOLE","Relative unwanted optical amplitude","dimensionless",1.0,"nonnegative"),
-("Microwave dressing","DRESS_ENABLED","Continuous microwave dressing of a Rydberg level","",0,"boolean"),
-("Microwave dressing","DRESS_UPPER","Dress r1 instead of r0","",0,"boolean"),
-("Microwave dressing","DRESS_DIRECT","Drive r0 <-> r1 directly (no auxiliary level)","",0,"boolean"),
-("Microwave dressing","DRESS_RABI_MHZ","Dressing Rabi frequency Omega / 2pi","MHz",0.0,"nonnegative"),
-("Microwave dressing","DRESS_FREQ_MHZ","Dressing microwave frequency","MHz",1000.0,"positive"),
-("Microwave dressing","DRESS_SPLIT_MHZ","Auxiliary level minus dressed level at zero field","MHz",1100.0,"free"),
-("Microwave dressing","K_DRESS","Auxiliary-level Stark coefficient","MHz/(V/cm)^2",0.0,"free"),
-("Microwave dressing","TAU_DRESS","Auxiliary-level lifetime","us",100.0,"positive"),
+("Microwave dressing","DRESS_ENABLED","Continuous microwave drive between r0 and r1","",0,"boolean"),
+("Microwave dressing","DRESS_FIELD_V_PER_M","Peak microwave field at the atom","V/m",None,"optional_nonnegative"),
+("Microwave dressing","DRESS_RABI_MHZ","Microwave Rabi frequency (calculated)","MHz",0.0,"nonnegative"),
+("Microwave dressing","DRESS_FREQ_MHZ","Microwave frequency","MHz",1000.0,"positive"),
+("Microwave dressing","DRESS_EXTRA_R0","Extra r0 shift per squared Rabi frequency","1/MHz",0.0,"free"),
+("Microwave dressing","DRESS_EXTRA_R1","Extra r1 shift per squared Rabi frequency","1/MHz",0.0,"free"),
 ("Loss and coherence","T1_T","Transmon relaxation time","us",100.0,"positive"),
 ("Loss and coherence","TPHI_T","Transmon PURE dephasing time","us",150.0,"positive"),
 ("Loss and coherence","T1_C","Cavity photon-number lifetime","us",200.0,"positive"),
@@ -68,6 +66,7 @@ FIELDS = [
 ("Pulses and input state","OMEGA_1","h1 ↔ r1 peak Rabi frequency / 2pi","MHz",100.0,"positive"),
 ("Pulses and input state","OPTICAL_DETUNING_0","h0 ↔ r0 laser detuning at mapping field","MHz",0.0,"free"),
 ("Pulses and input state","OPTICAL_DETUNING_1","h1 ↔ r1 laser detuning at mapping field","MHz",0.0,"free"),
+("Pulses and input state","READ_OPTICAL_PHASE_1_DEG","Readout h1 ↔ r1 laser phase","degrees",0.0,"free"),
 ("Pulses and input state","WRITE_MAPPING_END_ALIGNED","Write mapping: delay the shorter optical arm so both arms end together","",0,"boolean"),
 ("Pulses and input state","PULSE_SHAPES","Detailed pulse shapes","", "{}", "pulse_shapes"),
 ("Pulses and input state","TC_PULSE_DURATION_NS","Transmon flux pulse duration","ns",228.83355418272745,"positive"),
@@ -85,9 +84,16 @@ FIELDS = [
 ("Experimental tolerances","EFIELD_TOL","Total electric field tolerance (+/-)","V/cm",0.0,"nonnegative"),
 ("Simultaneous resonance","SIM_HOLD_SCALE","Simultaneous pulse duration in units of the ideal exchange time","dimensionless",1.0,"positive"),
 ("Numerics","MAX_STEP","Maximum solver time step","us",0.0005,"positive"),
+("Numerics","REDUCED_BASIS","Reduced Hilbert basis (2 × 2 × 6)","",0,"boolean"),
 ]
 DEFAULTS = {key: default for _,key,_,_,default,_ in FIELDS}
 PULSE_DELAY_KEYS = ("WRITE_PULSE_DELAY_NS", "READ_PULSE_DELAY_NS")
+
+
+def hilbert_basis_label(config):
+    if config.get("REDUCED_BASIS"):
+        return "Reduced Hilbert basis: 2 × 2 × 6 (24 states)"
+    return "Full Hilbert basis: 3 × 3 × 6 (54 states)"
 
 
 def active_delay_keys(mode):
@@ -210,6 +216,32 @@ def _legacy_number(value, label):
     return value
 
 
+def migrate_legacy_dressing(values):
+    """Drop the settings of the removed auxiliary dressing level.
+
+    Files that used it with the drive on described different physics, so they
+    are rejected. With the drive off its Rabi and carrier frequencies belonged
+    to another transition and are dropped as well.
+    """
+    auxiliary = [values.pop(key) for key in ("DRESS_UPPER", "DRESS_SPLIT_MHZ", "K_DRESS", "TAU_DRESS")
+                 if key in values]
+    direct = values.pop("DRESS_DIRECT", 0 if auxiliary else 1)
+    try:
+        direct, enabled = float(direct), float(values.get("DRESS_ENABLED", 0))
+    except (TypeError, ValueError):
+        raise ValueError("Invalid legacy microwave dressing switch.") from None
+    if direct:
+        return
+    if enabled:
+        raise ValueError("Dressing through an auxiliary Rydberg level was removed; the microwave now "
+                         "drives r0 <-> r1 directly. These settings used the auxiliary level and cannot "
+                         "be converted. Set DRESS_ENABLED to 0, or enter a direct drive "
+                         "(DRESS_FIELD_V_PER_M, DRESS_FREQ_MHZ) and remove DRESS_DIRECT, DRESS_UPPER, "
+                         "DRESS_SPLIT_MHZ, K_DRESS and TAU_DRESS.")
+    for key in ("DRESS_RABI_MHZ", "DRESS_FREQ_MHZ", "DRESS_FIELD_V_PER_M"):
+        values.pop(key, None)
+
+
 def simultaneous_reference_hold_us(config):
     """Ideal simultaneous exchange time pi/sqrt(g_TC^2+g_AC^2) at the interaction point."""
     phi = config["PHI_SWAP"] if config["CONSTANT_FLUX"] else resonant_flux(config)
@@ -283,6 +315,7 @@ def validate(values):
         raise ValueError("N_01 is now calculated from the effective Josephson energy at "
                          "the swap flux and EC. Remove N_01 from saved settings.")
     values = migrate_legacy_electrodes(dict(values))
+    migrate_legacy_dressing(values)
     legacy_timing = {key: values.pop(key) for key in LEGACY_PULSE_TIMING if key in values}
     for key in ("F_R12_ZERO", "K_R2", "REL_R12_DIPOLE", "TAU_R2"):
         values.pop(key, None)  # The r2 state was removed from the model.
@@ -296,7 +329,7 @@ def validate(values):
     if not legacy_nc.is_integer() or legacy_nc < 2:
         raise ValueError("Invalid legacy cavity level count.")
     if legacy_nc not in (2, 3):
-        warnings.warn("Legacy NC is ignored. The cavity uses two Fock states, or three with an active e-f preparation drive.",
+        warnings.warn("Legacy NC is ignored. Select the cavity and transmon truncation with REDUCED_BASIS.",
                       UserWarning, stacklevel=2)
     has_legacy_switch = 'SWITCH_DESTINATION_COUPLING' in values
     legacy_switch = values.pop('SWITCH_DESTINATION_COUPLING', None)
@@ -394,12 +427,21 @@ def validate(values):
             value = int(value)
         config[key] = value
     migrate_legacy_optics(config, legacy_optics)
+    if config["REDUCED_BASIS"] and config["OMEGA_EF"]:
+        raise ValueError("The e ↔ f preparation drive requires the full Hilbert basis. "
+                         "Turn off Reduced Hilbert basis or set OMEGA_EF to zero.")
+    # Peak amplitude in the transition polarization. DIPOLE_ALIGNMENT
+    # applies to the cavity field only. Legacy files specify the Rabi frequency.
+    rate = DIPOLE_TO_MHZ * config["D_01_EA0"]
+    if config["DRESS_FIELD_V_PER_M"] is None:
+        config["DRESS_FIELD_V_PER_M"] = config["DRESS_RABI_MHZ"] / rate
+    config["DRESS_RABI_MHZ"] = rate * config["DRESS_FIELD_V_PER_M"]
+    if not math.isfinite(config["DRESS_RABI_MHZ"]):
+        raise ValueError("Microwave amplitude and dipole give a nonfinite Rabi frequency.")
     if not 0 <= config["ASYMMETRY"] < 1:
         raise ValueError("SQUID asymmetry must be between 0 (inclusive) and 1 (exclusive).")
     if config["BETA"] > 1:
         raise ValueError("Capacitive participation beta must be at most 1.")
-    if config["DRESS_ENABLED"] and not config["DRESS_DIRECT"] and config["DRESS_SPLIT_MHZ"] == 0:
-        raise ValueError("The auxiliary dressing level must differ in energy from the dressed level.")
     if not -1 <= config["DIPOLE_ALIGNMENT"] <= 1:
         raise ValueError("Dipole-field alignment cos(theta) must be between -1 and 1.")
     if not 0 <= config["INPUT_THETA"] <= 180:
@@ -597,8 +639,9 @@ def dressing_diagnostics(config, field):
                       + atom.transition(field-step))/step**2
     result = {"atom_field_slope_MHz_per_V_per_cm": slope,
               "atom_field_curvature_MHz_per_V2_per_cm2": curvature}
-    if atom.dressed:
+    if atom.microwave:
         result.update({
+            "dressing_rabi_MHz": config["DRESS_RABI_MHZ"],
             "dressing_detuning_MHz": float(atom.dressing_detuning(field)),
             "dressing_shift_MHz": float(atom.dressing_shift(field)),
             "dressing_admixture": float(atom.dressing_admixture(field)),

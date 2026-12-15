@@ -54,6 +54,7 @@ MODES = [
 
 # Symbols use the same notation as the equations beneath each tab.
 PARAMETER_SYMBOLS = {
+    "REDUCED_BASIS": r"\dim\mathcal{H}=24",
     "CONSTANT_FLUX": r"\phi(t)=\phi_{\mathrm{swap}}",
     "IMMEDIATE_CONSTANT_FLUX_READ": r"t_{\mathrm{wait}}=0",
     "IMMEDIATE_CONSTANT_FLUX_WRITE": r"t_{\mathrm{wait,write}}=0",
@@ -98,13 +99,11 @@ PARAMETER_SYMBOLS = {
     "TAU_R1": r"\tau_{r1}",
     "TAU_WRONG": r"\tau_w",
     "DRESS_ENABLED": r"\Omega_d\neq 0",
-    "DRESS_UPPER": r"|r_1\rangle\leftrightarrow|d\rangle",
-    "DRESS_DIRECT": r"|r_0\rangle\leftrightarrow|r_1\rangle",
+    "DRESS_FIELD_V_PER_M": r"E_{\mathrm{mw,pk}}",
     "DRESS_RABI_MHZ": r"\Omega_d/2\pi",
     "DRESS_FREQ_MHZ": r"f_{\mathrm{mw}}",
-    "DRESS_SPLIT_MHZ": r"f_{d,\mathrm{split}}",
-    "K_DRESS": r"K_d",
-    "TAU_DRESS": r"\tau_d",
+    "DRESS_EXTRA_R0": r"c_{0,\mathrm{mw}}",
+    "DRESS_EXTRA_R1": r"c_{1,\mathrm{mw}}",
     "TPHI_R": r"T_{\phi,R}",
     "TPHI_H": r"T_{\phi,H}",
     "OMEGA": r"\Omega_{0}/(2\pi)",
@@ -112,6 +111,7 @@ PARAMETER_SYMBOLS = {
     "PULSE_SHAPES": r"w_j(t)",
     "OPTICAL_DETUNING_0": r"\Delta_{\mathrm{L},0}/(2\pi)",
     "OPTICAL_DETUNING_1": r"\Delta_{\mathrm{L},1}/(2\pi)",
+    "READ_OPTICAL_PHASE_1_DEG": r"\phi_{\mathrm{read},1}",
     "TC_PULSE_DURATION_NS": r"T_{TC}",
     "AC_PULSE_DURATION_NS": r"T_{AC}",
     "GAP": r"T_{\mathrm{gap}}",
@@ -146,7 +146,7 @@ def parameter_symbol_png(key, dpi=120):
 
     figure=Figure(figsize=(2,.4),dpi=dpi)
     FigureCanvasAgg(figure)
-    figure.text(0,.5,"$"+PARAMETER_SYMBOLS[key]+"$",va="center",
+    figure.text(0,.5,r"$\mathrm{"+PARAMETER_SYMBOLS[key]+"}$",va="center",
                 fontsize=14,math_fontfamily="stix",color="#242424")
     output=io.BytesIO()
     figure.savefig(output,format="png",transparent=True,bbox_inches="tight",pad_inches=.025)
@@ -202,12 +202,16 @@ SECTION_EQUATIONS = {
     ),
     "Microwave dressing": (
         (
-            r"$H_d/\hbar=\frac{\Omega_d}{2}\left(|d\rangle\langle t|+|t\rangle\langle d|\right)+2\pi\Delta_d(E)\,P_d,\quad t\in\{r_0,r_1\}$",
-            r"$\Delta_d(E)=f_{d,\mathrm{split}}-\mathrm{sgn}(f_{d,\mathrm{split}})\,f_{\mathrm{mw}}+(K_d-K_t)E^2$",
-            r"$\delta_t=\frac{1}{2}\left[\Delta_d-\mathrm{sgn}(\Delta_d)\sqrt{\Delta_d^2+(\Omega_d/2\pi)^2}\right],\quad f_A=\tilde\varepsilon_{r1}-\tilde\varepsilon_{r0}$",
-            r"$p_d=\frac{1}{2}\left[1-|\Delta_d|/\sqrt{\Delta_d^2+(\Omega_d/2\pi)^2}\right],\qquad L_d=|\mathrm{lost}\rangle\langle d|/\sqrt{\tau_d}$",
+            r"$R=\frac{\Omega_d}{2\pi}=\frac{|d_{01}|\,E_{\mathrm{mw,pk}}}{h}$",
+            r"$\delta_i=c_{i,\mathrm{mw}}R^2$",
+            r"$f_A=f_A(0)+(K_1-K_0)E^2+\delta_1-\delta_0$",
+            r"$\Delta=f_A-f_{\mathrm{mw}},\qquad W=\sqrt{\Delta^2+R^2}$",
+            r"$f_{\mathrm{dressed}}=f_{\mathrm{mw}}+\mathrm{sgn}(\Delta)W,\quad \Delta\ne 0$",
         ),
-        'Continuous microwave dressing couples the dressed level t (r0, or r1 when checked) to an auxiliary Rydberg level d, included as a seventh atomic state. Frequencies in MHz; Ω_d/2π is the Rabi frequency. δ_t is the light shift of the dressed level and p_d its auxiliary admixture. Optical carriers follow the dressed resonance. Use rydberg_arc.py --dress to design these values from ARC.',
+        'A continuous microwave couples r0 and r1 directly. '
+        'Enter the peak microwave electric field at the atom in V/m, along the transition polarization. '
+        'The dipole comes from Couplings. With SI units the equation gives Hz. '
+        'The panel converts the result to MHz for the drive and the extra energy shifts.',
     ),
     "Loss and coherence": (
         (
@@ -216,7 +220,7 @@ SECTION_EQUATIONS = {
             r"$Z_T=2b^\dagger b-I,\quad Z_R=P_{r1}-P_{r0},\quad Z_H=P_{h1}-P_{h0}$",
             r"$\frac{1}{T_{2,T}}=\frac{1}{2T_{1,T}}+\frac{1}{T_{\phi,T}},\qquad Q_c=2\pi f_cT_{1,c}$",
         ),
-        'Times: μs. Every Rydberg level (r0, r1, the unwanted optical level and the dressing level) decays to lost. The T2 relation assumes standard relaxation and no optical drive.',
+        'Times are in μs. Every Rydberg level included in the model decays to lost. The T2 relation assumes standard relaxation and no optical drive.',
     ),
     "Pulses and input state": (
         (
@@ -245,9 +249,9 @@ SECTION_EQUATIONS = {
         (
             r"$\mathcal{H}=H/\hbar,\quad \dot\rho=-i[\mathcal{H},\rho]+\sum_k\left(L_k\rho L_k^\dagger-\frac{1}{2}\{L_k^\dagger L_k,\rho\}\right)$",
             r"$i\,\frac{d|\psi\rangle}{dt}=\mathcal{H}|\psi\rangle\quad\mathrm{(noiseless)},\qquad \Delta t_{\mathrm{internal}}\leq\Delta t_{\max}=\mathrm{MAX\_STEP}$",
-            r"$D=2\times2\times6=24\quad\mathrm{(drive\ off)},\qquad D=3\times3\times6=54\quad\mathrm{(drive\ on)}$",
+            r"$D=2\times2\times6=24\quad\mathrm{(reduced)},\qquad D=3\times3\times6=54\quad\mathrm{(full)}$",
         ),
-        "The transmon uses g and e, and the cavity uses Fock states 0 and 1. A nonzero e–f preparation drive adds transmon f and cavity state 2. The atom has six states (h0, h1, r0, r1, loss, and the unwanted Rydberg state). "
+        "The reduced basis keeps transmon g/e and cavity Fock states 0/1. The full basis also keeps transmon f and cavity state 2, and is required for the e–f preparation drive. Both bases keep all six atomic states. "
         "The Hamiltonian ℋ is in rad/μs. Collapse rates are in 1/μs. Compare solver steps when checking numerical convergence.",
     ),
 }
@@ -292,7 +296,17 @@ class ParameterTab(ttk.Frame):
 
 
 
+# Derived from other inputs: kept in the settings, never shown or edited.
+CALCULATED_FIELDS = frozenset(('DRESS_RABI_MHZ',))
+
+
 def panel_value(key, value):
+    if key == "DRESS_FIELD_V_PER_M" and value is None:
+        return "0"
+    if key == "GAP" and value == 0:
+        return "0.0"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
     return 'auto' if value is None else str(value)
 
 
@@ -356,9 +370,9 @@ class ParameterPanel:
             frame.grid(row=0,column=0,sticky="nsew")
             frame.grid_propagate(False)
             if group == "Pulses and input state":
-                frame.columnconfigure(3,weight=1)
+                frame.columnconfigure(4,weight=1)
             else:
-                frame.columnconfigure(1,weight=1)
+                frame.columnconfigure(2,weight=1)
             equations=ttk.Frame(tab.body,padding=(8,8))
             equations.grid(row=0,column=1,sticky="nsew")
             equations.grid_propagate(False)
@@ -374,16 +388,15 @@ class ParameterPanel:
                 self.pulse_preview_tabs.add(reference,text="Equations and notes")
                 equations=reference
                 equations.columnconfigure(0,weight=1)
-            for row,(_,key,label,units,default,rule) in enumerate(f for f in FIELDS if f[0]==group and f[1] not in ("DIRECT_COUPLING","G_TC_MHZ","G_AC_MHZ")):
-                label_cell=ttk.Frame(frame)
-                label_cell.grid(row=row,column=0,sticky="w",padx=(0,8),pady=3)
-                ttk.Label(label_cell,text=PARAMETER_CAPTIONS.get(key,label),
+            for row,(_,key,label,units,default,rule) in enumerate(f for f in FIELDS if f[0]==group and f[1] not in ("DIRECT_COUPLING","G_TC_MHZ","G_AC_MHZ") and f[1] not in CALCULATED_FIELDS):
+                ttk.Label(frame,text=PARAMETER_CAPTIONS.get(key,label),
                           wraplength=185 if group == "Pulses and input state" else 230,
-                          justify="left").pack(side="left")
+                          justify="left").grid(row=row,column=0,sticky="w",padx=(0,8),pady=3)
                 self.symbol_images[key]=tk.PhotoImage(
                     master=root,data=base64.b64encode(
                         parameter_symbol_png(key,dpi=root.winfo_fpixels("1i"))).decode("ascii"))
-                ttk.Label(label_cell,image=self.symbol_images[key]).pack(side="left",padx=(8,0))
+                ttk.Label(frame,image=self.symbol_images[key]).grid(
+                    row=row,column=1,sticky="w",padx=(0,8))
                 value=tk.StringVar(value=panel_value(key,default))
                 self.entries[key]=value
                 if key == "PULSE_SHAPES":
@@ -394,18 +407,18 @@ class ParameterPanel:
                 else:
                     entry=(ttk.Checkbutton(frame,variable=value,onvalue="1",offvalue="0")
                            if rule == "boolean" else ttk.Entry(frame,textvariable=value,width=14))
-                entry.grid(row=row,column=1,sticky="w" if group == "Pulses and input state" else "ew",pady=3)
-                ttk.Label(frame,text=units,wraplength=95).grid(row=row,column=2,sticky="w",padx=6)
+                entry.grid(row=row,column=2,sticky="w" if group == "Pulses and input state" else "ew",pady=3)
+                ttk.Label(frame,text=units,wraplength=95).grid(row=row,column=3,sticky="w",padx=6)
                 self.input_widgets[key]=entry
             if group == "Cavity and transmon":
                 self.transmon_tuning=tk.StringVar()
                 ttk.Label(frame,textvariable=self.transmon_tuning,wraplength=int(width*.4)).grid(
-                    row=row+1,column=0,columnspan=3,sticky="w",pady=(12,0))
+                    row=row+1,column=0,columnspan=4,sticky="w",pady=(12,0))
             if group == "Coupling parameters":
                 self.build_direct_coupling_controls(frame,row+1,width)
                 self.swap_rates=tk.StringVar()
                 ttk.Label(frame,textvariable=self.swap_rates,wraplength=int(width*.4)).grid(
-                    row=row+2,column=0,columnspan=3,sticky="w",pady=(12,0))
+                    row=row+2,column=0,columnspan=4,sticky="w",pady=(12,0))
             if group == "Numerics":
                 self.build_sweep_controls(frame,row+1,width)
             self.equation_images[group]=tk.PhotoImage(
@@ -419,6 +432,11 @@ class ParameterPanel:
             if group == "Coupling parameters":
                 self.coupling_equation_label=equation_label
                 self.coupling_note=note
+            if group == "Microwave dressing":
+                self.dressing_result=tk.StringVar()
+                self.dressing_readout=ttk.Label(equations, textvariable=self.dressing_result,
+                                                font=("", 13, "bold"), justify="left")
+                self.dressing_readout.grid(row=2, column=0, sticky="w", pady=(12, 0))
             equations.bind("<Configure>",lambda event,g=group,label=equation_label,note=note:
                            self.resize_reference(g,label,note,event.width))
         self.build_assistant_tab()
@@ -468,6 +486,7 @@ class ParameterPanel:
                     "IMMEDIATE_CONSTANT_FIELD_WRITE", "IMMEDIATE_CONSTANT_FLUX_WRITE"):
             self.entries[key].trace_add("write",self.update_coupling_mode)
         self.mode.trace_add("write",self.update_swap_rates)
+        self.entries["DRESS_ENABLED"].trace_add("write", self.update_dipole_state)
         self.update_coupling_mode()
         self.update_sweep_state()
         self.update_swap_rates()
@@ -491,7 +510,7 @@ class ParameterPanel:
 
     def build_direct_coupling_controls(self,parent,row,width):
         box=ttk.Frame(parent)
-        box.grid(row=row,column=0,columnspan=3,sticky="ew",pady=(14,0))
+        box.grid(row=row,column=0,columnspan=4,sticky="ew",pady=(14,0))
         self.entries["DIRECT_COUPLING"]=tk.StringVar(value=str(DEFAULTS["DIRECT_COUPLING"]))
         self.direct_coupling_button=ttk.Checkbutton(box,text="Direct information for coupling",
             variable=self.entries["DIRECT_COUPLING"],onvalue="1",offvalue="0")
@@ -510,9 +529,14 @@ class ParameterPanel:
         self.direct_coupling_frame.grid_remove()
         self.entries["DIRECT_COUPLING"].trace_add("write",self.update_coupling_mode)
         # Preserve legacy CLI-only settings when loading/saving existing files.
-        for _,key,_,_,default,_ in (f for f in FIELDS if f[0]=="Simultaneous resonance"):
+        for _,key,_,_,default,_ in (f for f in FIELDS if f[0]=="Simultaneous resonance" or f[1] in CALCULATED_FIELDS):
             self.entries[key]=tk.StringVar(value=str(default))
 
+
+    def update_dipole_state(self, *_):
+        manual = self.entries["DIRECT_COUPLING"].get() in ("1", "1.0")
+        driven = self.entries["DRESS_ENABLED"].get() in ("1", "1.0")
+        self.input_widgets["D_01_EA0"].configure(state="disabled" if manual and not driven else "normal")
 
     def update_coupling_mode(self,*_):
         if getattr(self,"_updating_assistant_values",False):
@@ -522,7 +546,8 @@ class ParameterPanel:
             self.direct_coupling_frame.grid()
         else:
             self.direct_coupling_frame.grid_remove()
-        for key in ("BETA","V_ZPF_UV","D_01_EA0","E_ZPF_V_PER_M","DIPOLE_ALIGNMENT"):
+        self.update_dipole_state()
+        for key in ("BETA","V_ZPF_UV","E_ZPF_V_PER_M","DIPOLE_ALIGNMENT"):
             self.input_widgets[key].configure(state="disabled" if manual else "normal")
         constant_flux=self.entries['CONSTANT_FLUX'].get() in ('1','1.0')
         constant_field=self.entries['CONSTANT_FIELD'].get() in ('1','1.0')
@@ -550,7 +575,7 @@ class ParameterPanel:
 
     def build_sweep_controls(self,parent,row,width):
         optional=ttk.LabelFrame(parent,text="Optional",padding=12)
-        optional.grid(row=row,column=0,columnspan=3,sticky="ew",pady=(22,0))
+        optional.grid(row=row,column=0,columnspan=4,sticky="ew",pady=(22,0))
         optional.columnconfigure(1,weight=1)
         ttk.Label(optional,text="Parameter sweep").grid(row=0,column=0,sticky="w",padx=(0,16))
         self.sweep_enabled=tk.StringVar(value="Off")
@@ -566,8 +591,9 @@ class ParameterPanel:
         self.sweep_stop=tk.StringVar(value="0.27")
         self.sweep_step=tk.StringVar(value="0.001")
         ttk.Label(self.sweep_controls,text="Parameter").grid(row=0,column=0,sticky="w",padx=(0,16),pady=5)
-        ttk.Combobox(self.sweep_controls,textvariable=self.sweep_parameter,values=list(self.sweep_labels),
-                     state="readonly",width=28).grid(row=0,column=1,sticky="ew")
+        self.sweep_selector=ttk.Combobox(self.sweep_controls,textvariable=self.sweep_parameter,
+                                         values=list(self.sweep_labels),state="readonly",width=28)
+        self.sweep_selector.grid(row=0,column=1,sticky="ew")
         for index,(label,value) in enumerate((("Start",self.sweep_start),("Stop",self.sweep_stop),
                                              ("Step",self.sweep_step)),start=1):
             ttk.Label(self.sweep_controls,text=label).grid(row=index,column=0,sticky="w",pady=5)
@@ -925,9 +951,14 @@ class ParameterPanel:
             config=self.config()
             d=derived(config)
         except ValueError:
+            self.dressing_result.set("Rabi frequency unavailable")
             self.transmon_tuning.set("Enter valid model parameters to calculate detuning.")
             self.swap_rates.set("Calculated swap rates: enter valid model parameters.")
             return
+        self.dressing_result.set(
+            f"Rabi frequency  Ωd/2π ≈ {config['DRESS_RABI_MHZ']:.3g} MHz\n"
+            f"|d₀₁| = {config['D_01_EA0']:g} e a₀"
+            + ("" if config["DRESS_ENABLED"] else "   (drive off)"))
         detuning=d['transmon_swap_detuning_MHz']
         condition="resonant" if abs(detuning)<1e-8 else "detuned"
         drive_info = (f"Write transmon |1⟩ ↔ |2⟩ carrier: {d['transmon_ef_drive_frequency_MHz']:.6g} MHz, "
@@ -958,7 +989,7 @@ class ParameterPanel:
             f"read {d['read_pulse_delay_ns']:+.5g} ns.")
 
     def config(self):
-        return validate({key:value.get() for key,value in self.entries.items()})
+        return validate({key: value.get() for key, value in self.entries.items() if key not in CALCULATED_FIELDS})
 
     def append(self,text):
         if self.last_run is not None:
@@ -971,8 +1002,9 @@ class ParameterPanel:
             self.entries[key].set(panel_value(key,value))
         self.status.set("Default model parameters restored.")
 
-    def load(self):
-        path=filedialog.askopenfilename(filetypes=[("Settings JSON","*.json")])
+    def load(self, path=None):
+        if path is None:
+            path=filedialog.askopenfilename(filetypes=[("Settings JSON","*.json")])
         if not path:
             return
         try:
@@ -982,6 +1014,7 @@ class ParameterPanel:
             config=validate(saved)
             for key,value in config.items():
                 self.entries[key].set(panel_value(key,value))
+            self.root.title(f"Hybrid quantum memory — {Path(path).name}")
             if old_automatic:
                 self.status.set("Old automatic coupling changed to manual; review both coupling start times.")
                 messagebox.showinfo("Review coupling times", "This file used automatic coupling timing, which has been replaced by manual timing. Review the write and read start times before running.")
@@ -1000,6 +1033,8 @@ class ParameterPanel:
             return
         path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("Settings JSON","*.json")])
         if path:
+            for key in CALCULATED_FIELDS:
+                config.pop(key, None)
             Path(path).write_text(json.dumps(config,indent=2))
             self.status.set("Settings saved.")
 
@@ -1243,11 +1278,16 @@ class ParameterPanel:
         self.root.destroy()
 
 
-def launch(backend_path=None):
+def launch(backend_path=None, *, config_path=None):
     root=tk.Tk()
-    ParameterPanel(root, backend_path=backend_path)
+    panel = ParameterPanel(root, backend_path=backend_path)
+    if config_path is not None:
+        panel.load(config_path)
     root.mainloop()
 
 
 if __name__=="__main__":
-    launch()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="Open the panel with this settings JSON loaded")
+    launch(config_path=parser.parse_args().config)

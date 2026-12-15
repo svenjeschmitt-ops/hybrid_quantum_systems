@@ -95,6 +95,7 @@ def show_available(backend, output_directory=None):
             series[label] = values.tolist()
         ax.set(xlabel="Trajectory time (us)", ylabel="Population / mean photon number",
                title=f"Stopped — {_trajectory_label}\nCalculated samples through {_times[-1]:.6g} us")
+        fig.suptitle(backend.HILBERT_BASIS_LABEL)
         ax.legend()
         if output_directory:
             folder = Path(output_directory)

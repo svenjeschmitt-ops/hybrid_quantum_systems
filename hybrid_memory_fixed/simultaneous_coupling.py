@@ -361,7 +361,8 @@ def run(b, save=False, direction="write"):
                 ax.axvline(end, color='gray', alpha=.15)
     fig.suptitle(f'Simultaneous cavity exchange: {title_direction}'
                  + (' — nominal lines, sampled tolerance ranges' if bands else ' (nominal)')
-                 + ('' if info['on_resonance'] else ' — detuned entered controls'))
+                 + ('' if info['on_resonance'] else ' — detuned entered controls')
+                 + '\n' + b.HILBERT_BASIS_LABEL)
     fig.canvas.manager.set_window_title('Simultaneous cavity resonance: '+title_direction)
     summary.update(displayed_metrics=rows, selected_coherence_after_storage=held_coherence,
                    populations_after_storage={name: float(values[-1]) for name, values in pops.items()})

@@ -4,6 +4,8 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, Slider
+from control_plot import plot_atom_control
+from hybrid_settings import hilbert_basis_label
 from parameter_sweep import export_summary
 from population_labels import CAVITY_ONE_LABEL, resolved_population_labels, population_legend
 
@@ -83,12 +85,15 @@ class SweepFigure:
         flux, = self.control_axis.plot(x, series['flux_Phi_over_Phi0'], color='tab:blue', label='Flux (left axis)')
         # Sweeps saved before the field-only inputs stored the electrode voltage.
         if 'electric_field_V_per_cm' in series:
-            values, name, label = series['electric_field_V_per_cm'], 'Field', 'Electric field (V/cm)'
+            field, title = plot_atom_control(self.field_axis, x, series['electric_field_V_per_cm'],
+                                             payload.get('settings', point.get('settings', {})))
         else:
-            values, name, label = series['electrode_voltage_V'], 'Voltage', 'Electrode voltage (V)'
-        field, = self.field_axis.plot(x, values, '--', color='tab:orange', label=f'{name} (right axis)')
-        self.control_axis.set(title='Flux and electric-field control', ylabel='Flux / flux quantum')
-        self.field_axis.set_ylabel(label, color='tab:orange')
+            field, = self.field_axis.plot(x, series['electrode_voltage_V'], '--', color='tab:orange',
+                                          label='Voltage (right axis)')
+            self.field_axis.set_ylabel('Electrode voltage (V)')
+            title = 'Flux and voltage control'
+        self.control_axis.set(title=title, ylabel='Flux / flux quantum')
+        self.field_axis.yaxis.label.set_color('tab:orange')
         self.field_axis.yaxis.set_label_position('right')
         self.field_axis.yaxis.tick_right()
         self.control_axis.yaxis.label.set_color('tab:blue')
@@ -157,8 +162,10 @@ class SweepFigure:
         self.basis_axis.set_box_aspect((4, 4, 3), zoom=.92)
         parameter = self.report['parameter']
         title = 'Transmon to atom' if self.direction=='write' else 'Atom to transmon'
+        settings = payload.get('settings', self.report.get('settings', {}))
+        basis_label = hilbert_basis_label(settings) + ' · ' if 'REDUCED_BASIS' in settings else ''
         self.heading.set_text(f'{title} — {parameter} = {row[parameter]:.10g} {self.report["unit"]}\n'
-                              f'Sweep point {index+1} / {len(self.report["results"])}'
+                              f'{basis_label}Sweep point {index+1} / {len(self.report["results"])}'
                               + (' — shaded sampled tolerance ranges' if tolerance_summary else ''))
         self.input_label.set_text(f'Selected input: θ={metadata["input_theta_degrees"]:g}°, '
                                   f'φ={metadata["input_phi_degrees"]:g}°. '

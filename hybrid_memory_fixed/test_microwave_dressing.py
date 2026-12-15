@@ -8,66 +8,44 @@ from unittest.mock import patch
 
 import numpy as np
 
-from atomic_model import AtomicModel, atomic_levels
+from atomic_model import AtomicModel
 from hybrid_settings import DEFAULTS, derived, validate
+from parameter_sweep import sweep_configs
 
-# Rb-87 81S1/2 -> 81P3/2 dressed on r1 with 80D5/2 (values from rydberg_arc.py).
+# Rb-87 81S1/2 -> 81P3/2 (values from rydberg_arc.py).
 PAIR = dict(FC=6616.0, F_A_ZERO=6757.3135, K_R0=-720.1404663747509,
             K_R1=-5907.60402191341, E_SWAP=0.0)
-DRESS = dict(DRESS_ENABLED=1, DRESS_UPPER=1, DRESS_RABI_MHZ=468.5814,
-             DRESS_FREQ_MHZ=3016.4088, DRESS_SPLIT_MHZ=4016.4088, K_DRESS=1000.0)
+# Saved settings of the removed auxiliary-level model.
+AUXILIARY = dict(DRESS_ENABLED=1, DRESS_DIRECT=0, DRESS_UPPER=1, DRESS_RABI_MHZ=468.5814,
+                 DRESS_FREQ_MHZ=3016.4088, DRESS_SPLIT_MHZ=4016.4088, K_DRESS=1000.0, TAU_DRESS=521.0)
 
 
 class MicrowaveDressingTests(unittest.TestCase):
     def test_disabled_dressing_leaves_levels_and_transition_unchanged(self):
         config = validate({**DEFAULTS, **PAIR})
-        self.assertNotIn('dress', atomic_levels(config))
         atom = AtomicModel(config)
         fields = np.linspace(0, .2, 5)
         bare = config['F_A_ZERO'] + (config['K_R1']-config['K_R0'])*fields**2
         np.testing.assert_allclose(atom.transition(fields), bare)
 
-    def test_dressed_energy_matches_two_level_diagonalisation(self):
-        config = validate({**DEFAULTS, **PAIR, **DRESS})
-        atom = AtomicModel(config)
-        for field in (0., .03, .1):
-            target, aux = atom.energy('r1', field), atom.energy('dress', field)
-            rabi = config['DRESS_RABI_MHZ']
-            eigen = np.linalg.eigvalsh([[target, rabi/2], [rabi/2, aux]])
-            # The r1-like state is the eigenvalue closest to the bare level.
-            expected = eigen[np.argmin(abs(eigen-target))]
-            self.assertAlmostEqual(float(atom.dressed_energy('r1', field)), expected, places=9)
-            self.assertAlmostEqual(float(atom.dressed_energy('r0', field)), float(atom.energy('r0', field)))
+    def test_enabled_auxiliary_settings_are_rejected(self):
+        without_mode = {k: v for k, v in AUXILIARY.items() if k != 'DRESS_DIRECT'}
+        for saved in (AUXILIARY, without_mode):
+            with self.assertRaisesRegex(ValueError, 'auxiliary'):
+                validate({**PAIR, **saved})
 
-    def test_auxiliary_frame_energy_is_the_dressing_detuning(self):
-        config = validate({**DEFAULTS, **PAIR, **DRESS})
-        atom = AtomicModel(config)
-        delta = config['DRESS_SPLIT_MHZ']-config['DRESS_FREQ_MHZ']
-        self.assertAlmostEqual(float(atom.dressing_detuning(0.)), delta)
-        self.assertEqual(atomic_levels(config)['dress'][0], 1)  # same cavity branch as r1
+    def test_disabled_auxiliary_settings_load_without_their_drive(self):
+        config = validate({**PAIR, **AUXILIARY, 'DRESS_ENABLED': 0})
+        self.assertEqual(config, validate(PAIR))
+        self.assertEqual(config['DRESS_RABI_MHZ'], 0)
 
-    def test_zero_field_operation_removes_linear_field_sensitivity(self):
-        undressed = derived({**DEFAULTS, **PAIR, 'E_SWAP': 0.1003})
-        dressed = derived({**DEFAULTS, **PAIR, **DRESS})
-        self.assertAlmostEqual(dressed['atom_swap_detuning_MHz'], 89.148, places=2)
-        self.assertLess(abs(dressed['atom_field_slope_MHz_per_V_per_cm']), 1e-3)
-        self.assertGreater(abs(undressed['atom_field_slope_MHz_per_V_per_cm']), 1000)
-        self.assertAlmostEqual(dressed['dressing_admixture'], .047, places=3)
-
-    def test_dressed_resonance_field_is_found_numerically(self):
-        config = validate({**DEFAULTS, **PAIR, **DRESS})
-        atom = AtomicModel(config)
-        field = atom.resonance(0.1)
-        self.assertAlmostEqual(float(atom.transition(field)), config['FC'], places=6)
-
-    def test_zero_dressing_splitting_is_rejected(self):
-        with self.assertRaises(ValueError):
-            validate({**DEFAULTS, **PAIR, **DRESS, 'DRESS_SPLIT_MHZ': 0.0})
+    def test_auxiliary_values_in_direct_files_are_ignored(self):
+        direct = {**PAIR, 'DRESS_ENABLED': 1, 'DRESS_RABI_MHZ': 50., 'DRESS_FREQ_MHZ': 6400.}
+        self.assertEqual(validate({**AUXILIARY, **direct, 'DRESS_DIRECT': 1}), validate(direct))
 
 
 # Microwave on the memory transition itself, 141 MHz below f_A(0).
-DIRECT = dict(DRESS_ENABLED=1, DRESS_DIRECT=1, DRESS_RABI_MHZ=50.0, DRESS_FREQ_MHZ=6400.0,
-              DRESS_SPLIT_MHZ=0.0)
+DIRECT = dict(DRESS_ENABLED=1, DRESS_RABI_MHZ=50.0, DRESS_FREQ_MHZ=6400.0)
 
 
 def load_backend(settings):
@@ -86,12 +64,43 @@ class DirectMicrowaveDressingTests(unittest.TestCase):
     def config(self, **overrides):
         return validate({**DEFAULTS, **PAIR, **DIRECT, **overrides})
 
-    def test_direct_dressing_adds_no_auxiliary_level(self):
-        config = self.config()
-        self.assertNotIn('dress', atomic_levels(config))
+    def test_peak_field_determines_direct_drive(self):
+        config = self.config(DRESS_FIELD_V_PER_M=1.72, D_01_EA0=2953.7, DIPOLE_ALIGNMENT=0.5)
+        self.assertAlmostEqual(config['DRESS_RABI_MHZ'], 65.0055335, places=5)
+        points = sweep_configs(config, 'DRESS_FIELD_V_PER_M', 0, 1.72, 0.86)
+        np.testing.assert_allclose([p['DRESS_RABI_MHZ'] for p in points], [0, 32.50276675, 65.0055335])
+        with self.assertRaises(ValueError):
+            self.config(DRESS_FIELD_V_PER_M=-1)
+        with self.assertRaises(ValueError):
+            sweep_configs(config, 'DRESS_RABI_MHZ', 0, 2, 1)
+
+    def test_legacy_direct_drive_round_trip(self):
+        config = self.config(DRESS_RABI_MHZ=65, D_01_EA0=2953.7)
+        self.assertAlmostEqual(config['DRESS_FIELD_V_PER_M'], 1.71985359)
+        del config['DRESS_RABI_MHZ']
+        self.assertAlmostEqual(validate(config)['DRESS_RABI_MHZ'], 65)
+
+    def test_69p_68d_calibration_matches_floquet_branches(self):
+        path = Path(__file__).resolve().parent.parent / 'setup_v17_rb87_69P32_68D52_direct_6616MHz_zero_dc.json'
+        settings = validate(json.loads(path.read_text()))
+        self.assertEqual((settings['FC'], settings['E_PARK'], settings['E_SWAP']), (6616., 0., 0.))
+        atom = AtomicModel(settings)
+        self.assertTrue(atom.microwave)
+        # Independent ARC Floquet calculation at 6407.6754856 MHz, pi polarization.
+        self.assertAlmostEqual(atom.dressed_energy('r0', 0.), -4.75684182, places=6)
+        self.assertAlmostEqual(atom.dressed_energy('r1', 0.) - settings['F_A_ZERO'], 3.56767256, places=6)
+        self.assertAlmostEqual(derived(settings)['atom_swap_detuning_MHz'], 0., places=8)
+        for off in ({'DRESS_ENABLED': 0}, {'DRESS_RABI_MHZ': 0.}):
+            self.assertAlmostEqual(AtomicModel({**settings, **off}).transition(0.), settings['F_A_ZERO'])
+
+    def test_direct_corrections_scale_quadratically(self):
+        config = self.config(DRESS_EXTRA_R0=1e-4, DRESS_EXTRA_R1=-3e-4)
         atom = AtomicModel(config)
-        self.assertTrue(atom.direct and atom.microwave)
-        self.assertFalse(atom.dressed)
+        self.assertAlmostEqual(atom.energy('r0', 0.), .25)
+        self.assertAlmostEqual(atom.energy('r1', 0.), config['F_A_ZERO'] - .75)
+        off = AtomicModel({**config, 'DRESS_ENABLED': 0})
+        self.assertEqual(off.energy('r0', 0.), 0.)
+        self.assertEqual(off.energy('r1', 0.), config['F_A_ZERO'])
 
     def test_direct_energies_match_two_level_diagonalisation(self):
         config = self.config()
@@ -121,9 +130,6 @@ class DirectMicrowaveDressingTests(unittest.TestCase):
         atom = AtomicModel(self.config(DRESS_FREQ_MHZ=6620.0, DRESS_RABI_MHZ=20.0))
         with self.assertRaises(ValueError):
             atom.resonance(0.15)
-
-    def test_direct_dressing_allows_zero_auxiliary_split(self):
-        self.assertEqual(self.config()['DRESS_DIRECT'], 1)
 
     def test_backend_drives_r0_r1_in_cavity_frame(self):
         b = load_backend({**PAIR, **DIRECT})

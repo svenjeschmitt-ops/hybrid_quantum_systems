@@ -9,7 +9,7 @@ import uuid
 import numpy as np
 import simulation_progress as progress
 
-from hybrid_settings import validate
+from hybrid_settings import hilbert_basis_label, validate
 
 AXES = (
     ("FC", "FC_TOL", "MHz"),
@@ -149,7 +149,8 @@ def run(backend, config, save=False, output_directory=None):
         table.scale(1, 1.8)
         ax.set_title('Fixed offsets producing these results', fontsize=10)
     fig.suptitle(f"Fixed tolerance scan — {len(results)} points\n"
-                 f"Selected input: theta={c['INPUT_THETA']:g}°, phi={c['INPUT_PHI']:g}°")
+                 f"Selected input: theta={c['INPUT_THETA']:g}°, phi={c['INPUT_PHI']:g}°\n"
+                 + hilbert_basis_label(c))
     fig.text(.5, .02, "Best/worst among tested points; off-grid extrema may be missed.\n"
              "All sampled offsets and fidelities are saved in tolerance_scan.json.",
              ha='center', fontsize=9)
